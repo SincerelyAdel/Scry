@@ -23,7 +23,7 @@ class AppDatabase {
   final Database _db;
 
   static const _fileName = 'scry.db';
-  static const _version = 15;
+  static const _version = 16;
 
   /// Opens (and creates or migrates) the database.
   ///
@@ -44,7 +44,16 @@ class AppDatabase {
         // Background work opens its own connection: on Android a shared one
         // would be closed for the app too when that work finishes.
         singleInstance: singleInstance,
-        onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
+        onConfigure: (db) async {
+          await db.execute('PRAGMA foreign_keys = ON');
+          // The background worker and the app each have a connection. In
+          // WAL mode one can read while the other writes, and a writer
+          // waits for the other instead of failing with "database is
+          // locked". Both return a row, so they go through rawQuery (Android
+          // refuses them as plain statements).
+          await db.rawQuery('PRAGMA journal_mode = WAL');
+          await db.rawQuery('PRAGMA busy_timeout = 10000');
+        },
         onCreate: _createSchema,
         onUpgrade: _upgrade,
       ),
@@ -98,6 +107,7 @@ class AppDatabase {
     await _addSiteUrls(db);
     await _addPassages(db);
     await _addCharacters(db);
+    await _addSyncState(db);
   }
 
   /// Added in version 7: the chapter count when the novel was last read,
@@ -206,6 +216,62 @@ class AppDatabase {
     if (from < 13) await _addSiteUrls(db);
     if (from < 14) await _addPassages(db);
     if (from < 15) await _addCharacters(db);
+    if (from < 16) {
+      await _addSyncState(db);
+      await _backfillSyncState(db);
+    }
+  }
+
+  /// Added in version 16: what Syncthing sync needs to merge devices.
+  ///
+  /// - feeds.stateAt: when the feed was added or its tags changed.
+  /// - articles.stateAt: when read, starred or deleted last changed.
+  /// - passages.updatedAt: when the passage was saved or its character set.
+  /// - sync_tombstones: feeds, novels and passages removed here, so other
+  ///   devices remove them too instead of giving them back.
+  /// - sync_pending: read, starred and deleted state from another device
+  ///   for articles this one hasn't fetched yet; applied when they arrive.
+  static Future<void> _addSyncState(DatabaseExecutor db) async {
+    // Tables made by an earlier step of this upgrade may have them already.
+    Future<void> add(String table, String column) async {
+      final columns = await db.rawQuery('PRAGMA table_info($table)');
+      if (columns.any((c) => c['name'] == column)) return;
+      await db.execute('ALTER TABLE $table ADD COLUMN $column INTEGER');
+    }
+
+    await add('feeds', 'stateAt');
+    await add('articles', 'stateAt');
+    await add('passages', 'updatedAt');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS sync_tombstones (
+        kind TEXT NOT NULL,
+        key TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        PRIMARY KEY (kind, key)
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS sync_pending (
+        feedUrl TEXT NOT NULL,
+        guid TEXT NOT NULL,
+        isRead INTEGER NOT NULL,
+        starred INTEGER NOT NULL,
+        isDeleted INTEGER NOT NULL,
+        at INTEGER NOT NULL,
+        PRIMARY KEY (feedUrl, guid)
+      )
+    ''');
+  }
+
+  /// Gives what was read, starred or deleted before version 16 an old
+  /// timestamp, so it is shared, and any real change elsewhere wins.
+  static Future<void> _backfillSyncState(DatabaseExecutor db) async {
+    await db.execute(
+      'UPDATE articles SET stateAt = addedDate '
+      'WHERE isRead = 1 OR starred = 1 OR isDeleted = 1',
+    );
+    await db.execute('UPDATE feeds SET stateAt = 1');
+    await db.execute('UPDATE passages SET updatedAt = savedAt');
   }
 
   /// Added in version 14: passages saved while reading, newest first in
@@ -416,7 +482,14 @@ class AppDatabase {
   }
 
   /// Inserts [feed] and returns its new id.
-  Future<int> insertFeed(Feed feed) => _db.insert('feeds', feed.toMap());
+  Future<int> insertFeed(Feed feed, {int? stateAt}) async {
+    final id = await _db.insert('feeds', {
+      ...feed.toMap(),
+      'stateAt': stateAt ?? _now(),
+    });
+    await _clearTombstone(SyncKind.feed, feed.url);
+    return id;
+  }
 
   Future<void> updateFeed(Feed feed) async {
     await _db.update(
@@ -428,8 +501,17 @@ class AppDatabase {
   }
 
   /// Deletes the feed and, via the foreign key cascade, its articles.
-  Future<void> deleteFeed(int id) async {
+  Future<void> deleteFeed(int id, {int? at}) async {
+    final rows = await _db.query(
+      'feeds',
+      columns: ['url'],
+      where: 'id = ?',
+      whereArgs: [id],
+    );
     await _db.delete('feeds', where: 'id = ?', whereArgs: [id]);
+    if (rows.isNotEmpty) {
+      await _addTombstone(SyncKind.feed, rows.first['url'] as String, at);
+    }
   }
 
   // ------------------------------------------------------------- articles
@@ -449,8 +531,10 @@ class AppDatabase {
       );
     }
     final results = await batch.commit();
+    final added = results.whereType<int>().where((id) => id > 0).length;
     // Ignored inserts report 0 (or null on some platforms) instead of an id.
-    return results.whereType<int>().where((id) => id > 0).length;
+    if (added > 0) await applyPendingState(articles.first.feedId);
+    return added;
   }
 
   /// Lightweight rows for the inbox. Leaves out summary and content.
@@ -584,10 +668,10 @@ class AppDatabase {
   }
 
   /// Sets a feed's tags.
-  Future<void> setFeedTopics(int feedId, Set<Topic> topics) async {
+  Future<void> setFeedTopics(int feedId, Set<Topic> topics, {int? at}) async {
     await _db.update(
       'feeds',
-      {'topic': topicsToString(topics)},
+      {'topic': topicsToString(topics), 'stateAt': at ?? _now()},
       where: 'id = ?',
       whereArgs: [feedId],
     );
@@ -632,7 +716,7 @@ class AppDatabase {
   Future<void> setRead(int articleId, bool isRead) async {
     await _db.update(
       'articles',
-      {'isRead': isRead ? 1 : 0},
+      {'isRead': isRead ? 1 : 0, 'stateAt': _now()},
       where: 'id = ?',
       whereArgs: [articleId],
     );
@@ -642,7 +726,7 @@ class AppDatabase {
   Future<void> setStarred(int articleId, bool starred) async {
     await _db.update(
       'articles',
-      {'starred': starred ? 1 : 0},
+      {'starred': starred ? 1 : 0, 'stateAt': _now()},
       where: 'id = ?',
       whereArgs: [articleId],
     );
@@ -652,7 +736,7 @@ class AppDatabase {
   Future<void> deleteArticle(int articleId) async {
     await _db.update(
       'articles',
-      {'isDeleted': 1},
+      {'isDeleted': 1, 'stateAt': _now()},
       where: 'id = ?',
       whereArgs: [articleId],
     );
@@ -662,7 +746,7 @@ class AppDatabase {
   Future<void> restoreArticle(int articleId) async {
     await _db.update(
       'articles',
-      {'isDeleted': 0},
+      {'isDeleted': 0, 'stateAt': _now()},
       where: 'id = ?',
       whereArgs: [articleId],
     );
@@ -693,7 +777,11 @@ class AppDatabase {
     return rows.isEmpty ? null : Novel.fromMap(rows.first);
   }
 
-  Future<int> insertNovel(Novel novel) => _db.insert('novels', novel.toMap());
+  Future<int> insertNovel(Novel novel) async {
+    final id = await _db.insert('novels', novel.toMap());
+    await _clearTombstone(SyncKind.novel, novelSyncKey(novel));
+    return id;
+  }
 
   Future<void> setChapterCount(int novelId, int count, DateTime checked) async {
     await _db.update(
@@ -723,9 +811,37 @@ class AppDatabase {
     );
   }
 
+  /// Moves the reader's place in a novel, from another device. Only these
+  /// columns, so the chapter counts stay this device's own.
+  Future<void> setNovelProgress(
+    int novelId, {
+    required String chapterUrl,
+    required String? chapterTitle,
+    required int chapterNumber,
+    required double chapterProgress,
+    required int readAt,
+  }) async {
+    await _db.update(
+      'novels',
+      {
+        'chapterUrl': chapterUrl,
+        'chapterTitle': chapterTitle,
+        'chapterNumber': chapterNumber,
+        'chapterProgress': chapterProgress,
+        'readAt': readAt,
+      },
+      where: 'id = ?',
+      whereArgs: [novelId],
+    );
+  }
+
   /// Removes the novel and, via the cascade, its saved chapters.
-  Future<void> deleteNovel(int id) async {
+  Future<void> deleteNovel(int id, {int? at}) async {
+    final novel = await getNovel(id);
     await _db.delete('novels', where: 'id = ?', whereArgs: [id]);
+    if (novel != null) {
+      await _addTombstone(SyncKind.novel, novelSyncKey(novel), at);
+    }
   }
 
   Future<ChapterText?> getChapter(String url) async {
@@ -983,6 +1099,11 @@ class AppDatabase {
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
       await batch.commit(noResult: true);
+      await txn.delete(
+        'sync_tombstones',
+        where: 'kind = ? AND key = ?',
+        whereArgs: [SyncKind.novel.name, novelSyncKey(novel)],
+      );
       return id;
     });
   }
@@ -1003,19 +1124,275 @@ class AppDatabase {
     return rows.map(Passage.fromMap).toList();
   }
 
-  Future<int> insertPassage(Passage passage) =>
-      _db.insert('passages', passage.toMap());
+  Future<int> insertPassage(Passage passage, {int? updatedAt}) async {
+    final id = await _db.insert('passages', {
+      ...passage.toMap(),
+      'updatedAt': updatedAt ?? _now(),
+    });
+    final key = await _passageKey(id);
+    if (key != null) await _clearTombstone(SyncKind.passage, key);
+    return id;
+  }
 
-  Future<void> setPassageCharacter(int id, String? character) async {
+  Future<void> setPassageCharacter(int id, String? character, {int? at}) async {
     await _db.update(
       'passages',
-      {'character': character},
+      {'character': character, 'updatedAt': at ?? _now()},
       where: 'id = ?',
       whereArgs: [id],
     );
   }
 
-  Future<void> deletePassage(int id) async {
+  Future<void> deletePassage(int id, {int? at}) async {
+    final key = await _passageKey(id);
     await _db.delete('passages', where: 'id = ?', whereArgs: [id]);
+    if (key != null) await _addTombstone(SyncKind.passage, key, at);
   }
+
+  // ----------------------------------------------------------------- sync
+  //
+  // Syncthing sync (see services/syncthing_sync.dart) shares state through
+  // keys that mean the same thing on every device: a feed's URL, an
+  // article's feed URL and guid, a novel's site number (or title and author
+  // for an imported book), and a passage's novel, chapter and paragraphs.
+
+  static int _now() => DateTime.now().millisecondsSinceEpoch;
+
+  /// The same novel on every device: ranobes.net's number for the novel, or
+  /// title and author for an imported book, whose number is made up.
+  static String novelSyncKey(Novel novel) => novel.isImported
+      ? 'epub:${novel.title.trim().toLowerCase()}|'
+            '${(novel.author ?? '').trim().toLowerCase()}'
+      : 'ranobes:${novel.bookId}';
+
+  /// The same passage on every device.
+  static String passageSyncKey(
+    String novelKey,
+    int chapterNumber,
+    String chapterUrl,
+    int from,
+    int to,
+  ) {
+    // Imported books' chapter links differ between devices; the number
+    // doesn't. Site chapters keep their link in case the number is unknown.
+    final chapter = chapterUrl.startsWith('epub://')
+        ? '#$chapterNumber'
+        : chapterUrl;
+    return '$novelKey|$chapter|$from-$to';
+  }
+
+  Future<String?> _passageKey(int id) async {
+    final rows = await _db.rawQuery(
+      '''
+      SELECT n.*, p.chapterUrl AS pChapterUrl,
+             p.chapterNumber AS pChapterNumber, p.fromParagraph,
+             p.toParagraph
+      FROM passages p JOIN novels n ON n.id = p.novelId
+      WHERE p.id = ?
+    ''',
+      [id],
+    );
+    if (rows.isEmpty) return null;
+    final row = rows.first;
+    return passageSyncKey(
+      novelSyncKey(Novel.fromMap(row)),
+      row['pChapterNumber'] as int,
+      row['pChapterUrl'] as String,
+      row['fromParagraph'] as int,
+      row['toParagraph'] as int,
+    );
+  }
+
+  Future<void> _addTombstone(SyncKind kind, String key, int? at) async {
+    await _db.insert('sync_tombstones', {
+      'kind': kind.name,
+      'key': key,
+      'at': at ?? _now(),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<void> _clearTombstone(SyncKind kind, String key) async {
+    await _db.delete(
+      'sync_tombstones',
+      where: 'kind = ? AND key = ?',
+      whereArgs: [kind.name, key],
+    );
+  }
+
+  /// Every removal recorded here.
+  Future<List<SyncTombstone>> tombstones() async {
+    final rows = await _db.query('sync_tombstones', orderBy: 'kind, key');
+    return [
+      for (final row in rows)
+        if (SyncKind.values.asNameMap()[row['kind']] case final kind?)
+          SyncTombstone(kind, row['key'] as String, row['at'] as int),
+    ];
+  }
+
+  /// When [key] was removed here, or null.
+  Future<int?> tombstoneAt(SyncKind kind, String key) async {
+    final rows = await _db.query(
+      'sync_tombstones',
+      columns: ['at'],
+      where: 'kind = ? AND key = ?',
+      whereArgs: [kind.name, key],
+    );
+    return rows.isEmpty ? null : rows.first['at'] as int;
+  }
+
+  /// Records a removal made on another device, unless a later one is known.
+  Future<void> recordTombstone(SyncKind kind, String key, int at) async {
+    final known = await tombstoneAt(kind, key);
+    if (known != null && known >= at) return;
+    await _addTombstone(kind, key, at);
+  }
+
+  /// Feeds with when they were added or retagged.
+  Future<List<Map<String, Object?>>> feedSyncRows() => _db.query(
+    'feeds',
+    columns: ['id', 'url', 'title', 'topic', 'stateAt'],
+    orderBy: 'url',
+  );
+
+  Future<void> setFeedStateAt(int feedId, int at) async {
+    await _db.update(
+      'feeds',
+      {'stateAt': at},
+      where: 'id = ?',
+      whereArgs: [feedId],
+    );
+  }
+
+  /// Articles whose read, starred or deleted state was ever changed.
+  Future<List<Map<String, Object?>>> articleSyncRows() => _db.rawQuery('''
+    SELECT f.url AS feedUrl, a.guid, a.isRead, a.starred, a.isDeleted,
+           a.stateAt
+    FROM articles a JOIN feeds f ON f.id = a.feedId
+    WHERE a.stateAt IS NOT NULL
+    ORDER BY f.url, a.guid
+  ''');
+
+  /// State waiting for articles not fetched yet, kept in the shared file
+  /// too, so a device passes on what it hasn't fetched itself.
+  Future<List<Map<String, Object?>>> pendingSyncRows() =>
+      _db.query('sync_pending', orderBy: 'feedUrl, guid');
+
+  /// Applies another device's state for an article if it is newer.
+  /// Articles not here yet keep it until they are fetched, as long as their
+  /// feed is here. Returns whether anything changed.
+  Future<bool> mergeArticleState({
+    required String feedUrl,
+    required String guid,
+    required bool isRead,
+    required bool starred,
+    required bool isDeleted,
+    required int at,
+  }) async {
+    final values = {
+      'isRead': isRead ? 1 : 0,
+      'starred': starred ? 1 : 0,
+      'isDeleted': isDeleted ? 1 : 0,
+    };
+    final changed = await _db.rawUpdate(
+      '''
+      UPDATE articles SET isRead = ?, starred = ?, isDeleted = ?, stateAt = ?
+      WHERE guid = ? AND IFNULL(stateAt, 0) < ?
+        AND feedId = (SELECT id FROM feeds WHERE url = ?)
+    ''',
+      [...values.values, at, guid, at, feedUrl],
+    );
+    if (changed > 0) return true;
+    final present = await _db.rawQuery(
+      '''
+      SELECT 1 FROM articles a JOIN feeds f ON f.id = a.feedId
+      WHERE f.url = ? AND a.guid = ?
+    ''',
+      [feedUrl, guid],
+    );
+    if (present.isNotEmpty) return false;
+    final feed = await findFeedByUrl(feedUrl);
+    if (feed == null) return false;
+    final pending = await _db.query(
+      'sync_pending',
+      columns: ['at'],
+      where: 'feedUrl = ? AND guid = ?',
+      whereArgs: [feedUrl, guid],
+    );
+    if (pending.isNotEmpty && (pending.first['at'] as int) >= at) {
+      return false;
+    }
+    await _db.insert('sync_pending', {
+      'feedUrl': feedUrl,
+      'guid': guid,
+      ...values,
+      'at': at,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    return false;
+  }
+
+  /// Applies state from other devices to feed [feedId]'s articles that
+  /// have arrived since.
+  Future<void> applyPendingState(int feedId) async {
+    final feed = await _db.query(
+      'feeds',
+      columns: ['url'],
+      where: 'id = ?',
+      whereArgs: [feedId],
+    );
+    if (feed.isEmpty) return;
+    final url = feed.first['url'] as String;
+    final rows = await _db.query(
+      'sync_pending',
+      where: 'feedUrl = ?',
+      whereArgs: [url],
+    );
+    if (rows.isEmpty) return;
+    final batch = _db.batch();
+    for (final row in rows) {
+      batch.rawUpdate(
+        '''
+        UPDATE articles SET isRead = ?, starred = ?, isDeleted = ?, stateAt = ?
+        WHERE feedId = ? AND guid = ? AND IFNULL(stateAt, 0) < ?
+      ''',
+        [
+          row['isRead'],
+          row['starred'],
+          row['isDeleted'],
+          row['at'],
+          feedId,
+          row['guid'],
+          row['at'],
+        ],
+      );
+    }
+    // Rows for articles that arrived are done with, whichever side won.
+    batch.rawDelete(
+      '''
+      DELETE FROM sync_pending WHERE feedUrl = ? AND guid IN
+        (SELECT guid FROM articles WHERE feedId = ?)
+    ''',
+      [url, feedId],
+    );
+    await batch.commit(noResult: true);
+  }
+
+  /// Passages with their novel, for the shared file.
+  Future<List<Map<String, Object?>>> passageSyncRows() => _db.rawQuery('''
+    SELECT p.*, p.id AS passageId, n.bookId, n.source, n.title AS nTitle,
+           n.author AS nAuthor
+    FROM passages p JOIN novels n ON n.id = p.novelId
+    ORDER BY p.id
+  ''');
+}
+
+/// What a tombstone removed.
+enum SyncKind { feed, novel, passage }
+
+/// Something removed on a device, and when.
+class SyncTombstone {
+  const SyncTombstone(this.kind, this.key, this.at);
+
+  final SyncKind kind;
+  final String key;
+  final int at;
 }

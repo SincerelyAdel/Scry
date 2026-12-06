@@ -7,7 +7,9 @@ import 'package:scry/data/feed_repository.dart';
 import 'package:scry/data/novel_repository.dart';
 import 'package:scry/screens/article_detail_screen.dart';
 import 'package:scry/widgets/article_tile.dart';
+import 'package:scry/services/syncthing_sync.dart';
 import 'package:scry/state/settings_provider.dart';
+import 'package:scry/state/sync_provider.dart';
 
 import 'support/fakes.dart';
 import 'support/fixtures.dart';
@@ -39,6 +41,7 @@ void main() {
         repository: repo,
         settings: SettingsProvider(prefs),
         novels: NovelRepository(db, fetcher),
+        sync: SyncProvider(prefs, db, await SyncthingConfig.load(prefs)),
         refreshOnLaunch: false,
       ),
     );

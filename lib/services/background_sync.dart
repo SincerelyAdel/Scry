@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:workmanager/workmanager.dart';
 
 import '../data/app_database.dart';
@@ -10,6 +12,7 @@ import '../state/settings_provider.dart';
 import 'chapter_alerts.dart';
 import 'feed_fetcher.dart';
 import 'ranobes_session.dart';
+import 'syncthing_sync.dart';
 
 const _uniqueName = 'scry-periodic-refresh';
 const _taskName = 'refreshFeeds';
@@ -37,17 +40,42 @@ void backgroundSyncDispatcher() {
           await ChapterAlerts.announce(novel);
         }
       } else {
-        await FeedRepository(db, DioFeedFetcher()).refreshAll();
+        final results = await FeedRepository(db, DioFeedFetcher()).refreshAll();
+        await BackgroundSync._record(
+          failed: results.where((r) => r.error != null).length,
+          total: results.length,
+        );
+        await _syncthing(db);
       }
       return true;
     } catch (e) {
       debugPrint('Background task $task failed: $e');
+      if (task == _taskName) await BackgroundSync._record(error: '$e');
       // false asks Android to retry with backoff.
       return false;
     } finally {
       await db?.close();
     }
   });
+}
+
+/// Merges other devices' changes and shares this one's after a background
+/// refresh, when Syncthing sync is on.
+Future<void> _syncthing(AppDatabase db) async {
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.reload();
+  final config = await SyncthingConfig.load(prefs);
+  if (!config.enabled) return;
+  try {
+    await SyncthingSync(
+      db,
+      config,
+      addNovel: NovelRepository(db, DioFeedFetcher()).addNovel,
+    ).run();
+  } catch (e) {
+    // The app shows sync errors when it next syncs.
+    debugPrint('Background Syncthing sync failed: $e');
+  }
 }
 
 /// Periodic feed refresh via Workmanager.
@@ -57,6 +85,67 @@ void backgroundSyncDispatcher() {
 /// to run, so the app just refreshes on launch and on pull-to-refresh there.
 class BackgroundSync {
   static bool get supported => !kIsWeb && Platform.isAndroid;
+
+  static const _kLastRun = 'backgroundRefreshAt';
+  static const _kLastResult = 'backgroundRefreshResult';
+  static const _power = MethodChannel('scry/power');
+
+  /// Remembers how the last background refresh went, for Settings.
+  static Future<void> _record({
+    int failed = 0,
+    int total = 0,
+    String? error,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_kLastRun, DateTime.now().millisecondsSinceEpoch);
+    await prefs.setString(
+      _kLastResult,
+      error != null
+          ? 'failed: $error'
+          : failed == 0
+          ? '$total feeds refreshed'
+          : '${total - failed} of $total feeds refreshed',
+    );
+  }
+
+  /// When the last background refresh ran and how it went, or null if it
+  /// never has.
+  static Future<(DateTime, String)?> lastRun() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final at = prefs.getInt(_kLastRun);
+    if (at == null) return null;
+    return (
+      DateTime.fromMillisecondsSinceEpoch(at),
+      prefs.getString(_kLastResult) ?? '',
+    );
+  }
+
+  /// False when Android's battery optimization applies to Scry. Android
+  /// then puts off background work for apps that aren't opened often,
+  /// sometimes for a day or more, which is what makes the refresh
+  /// irregular.
+  static Future<bool> unrestricted() async {
+    if (!supported) return true;
+    try {
+      return await _power.invokeMethod<bool>(
+            'isIgnoringBatteryOptimizations',
+          ) ??
+          true;
+    } on MissingPluginException {
+      return true;
+    }
+  }
+
+  /// Asks Android to leave Scry's background work alone.
+  static Future<void> requestUnrestricted() async {
+    if (!supported) return;
+    try {
+      await _power.invokeMethod<void>('requestIgnoreBatteryOptimizations');
+    } on MissingPluginException {
+      // Tests.
+    }
+  }
 
   static Future<void> initialize() async {
     if (!supported) return;
