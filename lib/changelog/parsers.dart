@@ -9,7 +9,7 @@ import 'sources.dart';
 
 /// Increase whenever parsing changes, so that saved ETags are ignored and
 /// unchanged pages are still parsed again.
-const parserVersion = 1;
+const parserVersion = 2;
 
 /// The page loaded but is not the changelog we know how to read.
 class ParseFailure implements Exception {
@@ -28,7 +28,7 @@ List<Entry> parseSource(Source source, String text) {
       Format.markdown => _parseMarkdown(source, text),
       Format.html => _parseHtml(source, text),
       Format.feed => _parseFeed(source, text),
-      Format.mistral => _parseMistral(source, text),
+      Format.cards => _parseCards(source, text),
     };
   } on XmlException {
     throw const ParseFailure('The feed is not valid XML');
@@ -346,22 +346,78 @@ List<_Raw> _parseHtml(Source source, String text) {
   return _parseMarkdown(source, roots.map(htmlToMarkdown).join('\n\n'));
 }
 
-List<_Raw> _parseMistral(Source source, String text) {
+/// A listing page that shows each entry as a card: a link to the entry's own
+/// page (under the listing's path), a date, a title, and perhaps a summary
+/// and tags. Used for claude.com/changelog and Mistral's release notes.
+List<_Raw> _parseCards(Source source, String text) {
+  final base = Uri.parse(source.page);
+  final prefix = '${base.path}/';
   final result = <_Raw>[];
+  final seen = <String>{};
   for (final link in html.parse(text).querySelectorAll('a[href]')) {
-    final time = link.querySelector('time[datetime]');
-    final title = link.querySelector('h3')?.text.trim();
-    if (time == null || title == null || title.isEmpty) continue;
-    final stamp = time.attributes['datetime']!;
-    final date = stamp.length < 10 ? null : parseDate(stamp.substring(0, 10));
-    if (date == null) continue;
-    final tags = [
-      for (final tag in time.parent!.querySelectorAll('span')) tag.text.trim(),
-    ].where((t) => t.isNotEmpty);
-    final url = Uri.parse(source.page).resolve(link.attributes['href']!);
-    result.add(_Raw(title, date, tags.join(' · '), url: '$url', guid: '$url'));
+    final url = base.resolve(link.attributes['href']!);
+    if (!url.path.startsWith(prefix) || url.hasQuery) continue;
+    // The card is the closest element around the link that shows a date.
+    dom.Element? card = link;
+    EntryDate? date;
+    for (var up = 0; up < 4 && card != null; up++) {
+      date = _cardDate(card);
+      if (date != null) break;
+      card = card.parent;
+    }
+    if (card == null || date == null) continue;
+    final title = _cardTitle(card, link);
+    if (title == null || !seen.add('$url')) continue;
+    final summary = card.querySelector('.text-rich-text, [class*="summary"]');
+    final tags =
+        <String>{
+          for (final tag in card.querySelectorAll('span, a'))
+            if (tag.children.isEmpty) tag.text.trim(),
+        }..removeWhere(
+          (t) =>
+              t.isEmpty ||
+              t.length > 40 ||
+              t == title ||
+              t == 'Learn more' ||
+              parseDate(t) != null,
+        );
+    final body = [
+      if (summary != null) htmlToMarkdown(summary).trim(),
+      if (tags.isNotEmpty) tags.join(' · '),
+    ].where((b) => b.isNotEmpty).join('\n\n');
+    result.add(_Raw(title, date, body, url: '$url', guid: '$url'));
   }
   return result;
+}
+
+EntryDate? _cardDate(dom.Element card) {
+  final time = card.querySelector('time[datetime]');
+  final stamp = time?.attributes['datetime'];
+  if (stamp != null && stamp.length >= 10) {
+    final date = parseDate(stamp.substring(0, 10));
+    if (date != null) return date;
+  }
+  for (final e in card.querySelectorAll('time, p, span')) {
+    final t = e.text.trim();
+    if (t.isNotEmpty && t.length <= 30) {
+      final date = parseDate(t);
+      if (date != null) return date;
+    }
+  }
+  return null;
+}
+
+String? _cardTitle(dom.Element card, dom.Element link) {
+  final candidates = [
+    ...card.querySelectorAll('h1, h2, h3, h4'),
+    ...card.querySelectorAll('p.text-body-large'),
+    link,
+  ];
+  for (final e in candidates) {
+    final t = e.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (t.isNotEmpty && t != 'Learn more' && parseDate(t) == null) return t;
+  }
+  return null;
 }
 
 const _skipped = {

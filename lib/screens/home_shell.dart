@@ -57,7 +57,16 @@ class _HomeShellState extends State<HomeShell> {
   Widget build(BuildContext context) {
     final mode = context.select<SettingsProvider, AppMode>((s) => s.mode);
     if (mode == AppMode.novels) return const LibraryScreen();
-    if (mode == AppMode.changelog) return const ChangelogTab();
+    if (mode == AppMode.changelog) {
+      // Back leaves the Changelog for Feeds rather than closing the app.
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) context.read<SettingsProvider>().setMode(AppMode.feeds);
+        },
+        child: const ChangelogTab(),
+      );
+    }
     final unread = context.select<ArticlesProvider, int>((a) => a.unreadCount);
     return Scaffold(
       body: IndexedStack(

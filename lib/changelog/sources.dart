@@ -1,4 +1,4 @@
-enum Format { markdown, html, feed, mistral }
+enum Format { markdown, html, feed, cards }
 
 /// How the text under one date is divided into entries.
 enum Split { none, headings, bold }
@@ -50,13 +50,13 @@ const sources = [
     format: Format.markdown,
   ),
   Source(
-    id: 'claude-apps',
+    // The Apps release notes moved here in December 2026; the page covers
+    // every Claude product and lists the newest 20 entries.
+    id: 'claude-changelog',
     provider: 'Claude',
-    name: 'Apps',
-    url: 'https://support.claude.com/en/articles/12138966-release-notes',
-    format: Format.html,
-    root: 'article',
-    split: Split.bold,
+    name: 'Changelog',
+    url: 'https://claude.com/changelog',
+    format: Format.cards,
   ),
   Source(
     id: 'claude-code',
@@ -149,7 +149,7 @@ const sources = [
     provider: 'Mistral',
     name: 'Release notes',
     url: 'https://docs.mistral.ai/resources/release-notes',
-    format: Format.mistral,
+    format: Format.cards,
   ),
   Source(
     id: 'deepseek',

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scry/changelog/models.dart';
@@ -102,5 +103,52 @@ void main() {
     );
     expect(copy.toJson(), entry.toJson());
     expect(copy.date.day, isNull);
+  });
+
+  test('claude.com/changelog (saved 2026-12-07)', () {
+    final page = utf8.decode(
+      gzip.decode(
+        File('test/changelog/fixtures/claude-changelog.html.gz')
+            .readAsBytesSync(),
+      ),
+    );
+    final entries = parseSource(sourceById['claude-changelog']!, page);
+    expect(entries, hasLength(20));
+    final first = entries.first;
+    expect(first.date.key, '2026-12-04');
+    expect(first.title, 'Inference hooks can now check uploaded files');
+    expect(
+      first.url,
+      'https://claude.com/changelog/inference-hooks-check-uploaded-files',
+    );
+    expect(first.body, startsWith('File checks, now in beta'));
+    expect(first.body, contains('Beta · Security and compliance · Claude'));
+    expect(first.body, isNot(contains('+2')));
+  });
+
+  test("Mistral's release notes cards", () {
+    const card = '''
+<div class="border p-5"><a class="absolute" href="/resources/release-notes/vibe-slides-public-preview"></a>
+<div class="w-full flex"><p class="text-eyebrow"><svg></svg>December 3, 2026</p>
+<div class="flex gap-1"><span class="uppercase">Vibe Work</span></div></div>
+<p class="text-body-large">Vibe Slides: generate, refine and deliver PowerPoint decks in Vibe Work</p>
+<div><p class="text-button-small">Learn more</p><svg></svg></div></div>''';
+    final page =
+        '<main><div><button><p class="text-h4">December 2026</p></button>'
+        '<div class="flex flex-col">$card'
+        '${card.replaceAll('vibe-slides-public-preview', '2026-10-30-search').replaceAll('December 3', 'October 30').replaceAll('Vibe Slides: generate, refine and deliver PowerPoint decks in Vibe Work', 'Managed search index')}'
+        '</div></div></main>';
+    final entries = parseSource(sourceById['mistral']!, page);
+    expect(entries.map((e) => e.title), [
+      'Vibe Slides: generate, refine and deliver PowerPoint decks in Vibe Work',
+      'Managed search index',
+    ]);
+    expect(entries.first.date.key, '2026-12-03');
+    expect(entries.first.body, 'Vibe Work');
+    expect(
+      entries.first.url,
+      'https://docs.mistral.ai/resources/release-notes/vibe-slides-public-preview',
+    );
+    expect(entries.last.date.key, '2026-10-30');
   });
 }

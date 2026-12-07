@@ -143,7 +143,7 @@ The third side of the app, next to Feeds and Novels: the official changelogs
 of popular AI models and tools, read straight from each provider with no
 server, account or API key. It started as the standalone ModelLog app.
 
-- 20 sources from 12 providers: Claude (API, Apps, Claude Code), Gemini (API,
+- 20 sources from 12 providers: Claude (API, Changelog, Claude Code), Gemini (API,
   App, Agent Platform, CLI), OpenAI (API, ChatGPT, Models, ChatGPT & Codex),
   xAI, DeepSeek, Perplexity, Qwen, Mistral, Cohere, Z.ai, MiniMax and GitHub
   Copilot. URLs and parsing options are in `lib/changelog/sources.dart`.

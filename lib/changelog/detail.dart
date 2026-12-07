@@ -58,12 +58,12 @@ class EntryDetail extends StatelessWidget {
                   onPressed: () => openLink(context, Uri.parse(entry.url)),
                 ),
                 const SizedBox(height: 16),
-                if (source.format == Format.mistral)
+                if (source.format == Format.cards)
                   const Padding(
                     padding: EdgeInsets.only(bottom: 16),
                     child: Text(
-                      'Mistral lists only titles and categories here. The full '
-                      'text is on the official page.',
+                      'This changelog lists only a short summary here. The '
+                      'full text is on the official page.',
                     ),
                   ),
                 MarkdownBody(
