@@ -109,7 +109,8 @@ class _AppHeaderState extends State<AppHeader> {
   }
 }
 
-/// Feeds or Novels: two pills, the chosen one filled. Switching closes any
+/// Feeds, Novels or Changelog: three pills, the chosen one filled. On a
+/// narrow screen only the chosen pill shows its label. Switching closes any
 /// open pages first.
 class _ModeSwitch extends StatelessWidget {
   const _ModeSwitch();
@@ -118,12 +119,14 @@ class _ModeSwitch extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.palette;
     final mode = context.select<SettingsProvider, AppMode>((s) => s.mode);
+    final narrow = MediaQuery.sizeOf(context).width < 600;
 
     Widget pill(AppMode value, IconData icon, String label) {
       final selected = mode == value;
       return Semantics(
         button: true,
         selected: selected,
+        label: label,
         child: InkWell(
           borderRadius: BorderRadius.circular(16),
           onTap: () {
@@ -142,15 +145,17 @@ class _ModeSwitch extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(icon, size: 16, color: selected ? c.onButton : c.muted),
-                const SizedBox(width: 6),
-                Text(
-                  label,
-                  style: TextStyle(
-                    color: selected ? c.onButton : c.muted,
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
+                if (selected || !narrow) ...[
+                  const SizedBox(width: 6),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      color: selected ? c.onButton : c.muted,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
-                ),
+                ],
               ],
             ),
           ),
@@ -169,6 +174,7 @@ class _ModeSwitch extends StatelessWidget {
         children: [
           pill(AppMode.feeds, Icons.rss_feed, 'Feeds'),
           pill(AppMode.novels, Icons.auto_stories_outlined, 'Novels'),
+          pill(AppMode.changelog, Icons.history_edu_outlined, 'Changelog'),
         ],
       ),
     );
