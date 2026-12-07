@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../changelog/changelog_tab.dart';
 import '../models/feed.dart';
 import '../state/articles_provider.dart';
 import '../state/feeds_provider.dart';
@@ -12,7 +13,8 @@ import 'inbox_screen.dart';
 import 'novels/library_screen.dart';
 
 /// The feeds side (bottom navigation between the inbox and feed
-/// management) or the novel library, as chosen in the header. Settings live
+/// management), the novel library or the AI changelog, as chosen in the
+/// header. Settings live
 /// in the header.
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
@@ -62,6 +64,7 @@ class _HomeShellState extends State<HomeShell> {
   Widget build(BuildContext context) {
     final mode = context.select<SettingsProvider, AppMode>((s) => s.mode);
     if (mode == AppMode.novels) return const LibraryScreen();
+    if (mode == AppMode.changelog) return const ChangelogTab();
     final unread = context.select<ArticlesProvider, int>((a) => a.unreadCount);
     return Scaffold(
       body: IndexedStack(
