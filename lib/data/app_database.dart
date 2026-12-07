@@ -23,7 +23,7 @@ class AppDatabase {
   final Database _db;
 
   static const _fileName = 'scry.db';
-  static const _version = 16;
+  static const _version = 17;
 
   /// Opens (and creates or migrates) the database.
   ///
@@ -216,13 +216,17 @@ class AppDatabase {
     if (from < 13) await _addSiteUrls(db);
     if (from < 14) await _addPassages(db);
     if (from < 15) await _addCharacters(db);
-    if (from < 16) {
-      await _addSyncState(db);
-      await _backfillSyncState(db);
+    // Sync state was first version 16, but a build from the tome-rename
+    // branch also used 16 (for re-reads), so a database it made says 16
+    // without the sync columns. Version 17 adds whatever is missing, and
+    // backfills only when the columns are new, so real sync times are kept.
+    if (from < 17) {
+      if (await _addSyncState(db)) await _backfillSyncState(db);
     }
   }
 
-  /// Added in version 16: what Syncthing sync needs to merge devices.
+  /// Added in version 16 (run again in 17): what Syncthing sync needs to
+  /// merge devices. Returns whether articles.stateAt had to be added.
   ///
   /// - feeds.stateAt: when the feed was added or its tags changed.
   /// - articles.stateAt: when read, starred or deleted last changed.
@@ -231,16 +235,17 @@ class AppDatabase {
   ///   devices remove them too instead of giving them back.
   /// - sync_pending: read, starred and deleted state from another device
   ///   for articles this one hasn't fetched yet; applied when they arrive.
-  static Future<void> _addSyncState(DatabaseExecutor db) async {
+  static Future<bool> _addSyncState(DatabaseExecutor db) async {
     // Tables made by an earlier step of this upgrade may have them already.
-    Future<void> add(String table, String column) async {
+    Future<bool> add(String table, String column) async {
       final columns = await db.rawQuery('PRAGMA table_info($table)');
-      if (columns.any((c) => c['name'] == column)) return;
+      if (columns.any((c) => c['name'] == column)) return false;
       await db.execute('ALTER TABLE $table ADD COLUMN $column INTEGER');
+      return true;
     }
 
     await add('feeds', 'stateAt');
-    await add('articles', 'stateAt');
+    final added = await add('articles', 'stateAt');
     await add('passages', 'updatedAt');
     await db.execute('''
       CREATE TABLE IF NOT EXISTS sync_tombstones (
@@ -261,6 +266,7 @@ class AppDatabase {
         PRIMARY KEY (feedUrl, guid)
       )
     ''');
+    return added;
   }
 
   /// Gives what was read, starred or deleted before version 16 an old

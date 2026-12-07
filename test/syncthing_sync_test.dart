@@ -289,4 +289,26 @@ void main() {
     final report = await phone.sync();
     expect(report.devices, isEmpty);
   });
+
+  test('a version 16 database without sync columns gets them', () async {
+    // A build from the tome-rename branch also said version 16, but for
+    // re-reads, so its database has none of the sync state.
+    await tablet.feeds.addFeed(_feedUrl);
+    final first = (await tablet.db.listArticles()).first;
+    await tablet.db.close();
+    final path = '${databases.path}/tablet.db';
+    final raw = await databaseFactoryFfiNoIsolate.openDatabase(path);
+    await raw.execute('ALTER TABLE feeds DROP COLUMN stateAt');
+    await raw.execute('ALTER TABLE articles DROP COLUMN stateAt');
+    await raw.execute('ALTER TABLE passages DROP COLUMN updatedAt');
+    await raw.execute('DROP TABLE sync_tombstones');
+    await raw.execute('DROP TABLE sync_pending');
+    await raw.setVersion(16);
+    await raw.close();
+
+    tablet = _Device(await open('tablet'), _fetcher(), folder.path, 'tablet');
+    await tablet.db.setRead(first.id!, true);
+    await tablet.sync();
+    expect(File('${folder.path}/scry-tablet.json').existsSync(), isTrue);
+  });
 }
