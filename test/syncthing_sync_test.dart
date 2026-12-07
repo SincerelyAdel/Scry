@@ -1,11 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scry/data/app_database.dart';
 import 'package:scry/data/feed_repository.dart';
 import 'package:scry/data/novel_repository.dart';
 import 'package:scry/models/passage.dart';
+import 'package:scry/services/epub.dart';
 import 'package:scry/models/topic.dart';
 import 'package:scry/services/syncthing_sync.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -32,11 +34,30 @@ class _Device {
   final NovelRepository novels;
   final SyncthingConfig config;
 
-  Future<SyncReport> sync() =>
-      SyncthingSync(db, config, addNovel: novels.addNovel).run();
+  /// EPUB bytes this device was asked to import from the books folder.
+  final List<List<int>> imported = [];
+
+  Future<SyncReport> sync() => SyncthingSync(
+    db,
+    config,
+    addNovel: novels.addNovel,
+    importBook: (bytes) async {
+      imported.add(bytes);
+      return novels.importBook(_epub, coverDir: Directory.systemTemp.path);
+    },
+  ).run();
 }
 
 const _feedUrl = 'https://example.com/feed';
+
+final _epub = EpubBook(
+  title: 'The Lantern Below the Sea',
+  author: 'M. Ostrava',
+  chapters: [
+    for (var i = 1; i <= 4; i++)
+      EpubChapter(title: 'Chapter $i', paragraphs: ['Text of chapter $i.']),
+  ],
+);
 
 String _chapter(String title, {String? prev, String? next}) => chapterPage(
   title: title,
@@ -310,5 +331,88 @@ void main() {
     await tablet.db.setRead(first.id!, true);
     await tablet.sync();
     expect(File('${folder.path}/scry-tablet.json').existsSync(), isTrue);
+  });
+
+  test('imported books travel through the books folder', () async {
+    final bytes = utf8.encode('pretend epub');
+    final book = await phone.novels.importBook(
+      _epub,
+      coverDir: Directory.systemTemp.path,
+    );
+    await SyncthingSync.shareBook(
+      folder.path,
+      Uint8List.fromList(bytes),
+      title: _epub.title,
+      author: _epub.author,
+    );
+    final chapter = await phone.novels.chapter(book, '${book.url}/3');
+    await phone.novels.saveProgress(
+      book,
+      chapter: chapter,
+      number: 3,
+      progress: 0.5,
+    );
+    await phone.sync();
+    await tablet.sync();
+
+    expect(tablet.imported.single, bytes);
+    final onTablet = (await tablet.novels.listNovels()).single;
+    expect(onTablet.title, _epub.title);
+    expect(onTablet.chapterNumber, 3);
+    // Chapter links of imported books are made up on each device.
+    expect(onTablet.chapterUrl, '${onTablet.url}/3');
+
+    // Removing it removes the file, so Syncthing removes it everywhere.
+    await _tick();
+    await tablet.novels.removeNovel(onTablet);
+    await tablet.sync();
+    expect(
+      File(
+        '${folder.path}/books/${SyncthingSync.bookFileName(AppDatabase.novelSyncKey(book))}',
+      ).existsSync(),
+      false,
+    );
+    await phone.sync();
+    expect(await phone.novels.listNovels(), isEmpty);
+  });
+
+  test('a re-read carries over, with its own passages', () async {
+    final book = await phone.novels.importBook(
+      _epub,
+      coverDir: Directory.systemTemp.path,
+    );
+    await tablet.novels.importBook(_epub, coverDir: Directory.systemTemp.path);
+    final last = await phone.novels.chapter(book, '${book.url}/4');
+    var read = await phone.novels.saveProgress(
+      book,
+      chapter: last,
+      number: 4,
+      progress: 1,
+    );
+    await _tick();
+    read = await phone.novels.readAgain(read);
+    Passage passage(int reading) => Passage(
+      novelId: book.id!,
+      novelTitle: book.title,
+      chapterUrl: '${book.url}/2',
+      chapterNumber: 2,
+      chapterTitle: 'Chapter 2',
+      from: 0,
+      to: 0,
+      text: 'Text of chapter 2.',
+      savedAt: DateTime.now(),
+      reading: reading,
+    );
+    await phone.novels.savePassage(passage(1));
+    await phone.novels.savePassage(passage(2));
+    await phone.sync();
+    await tablet.sync();
+
+    final onTablet = (await tablet.novels.listNovels()).single;
+    expect(onTablet.reading, 2);
+    expect(onTablet.lastEnd, 4);
+    expect(onTablet.started, false);
+    final passages = await tablet.novels.listPassages();
+    expect(passages.map((p) => p.reading).toSet(), {1, 2});
   });
 }

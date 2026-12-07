@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/app_database.dart';
@@ -20,6 +21,10 @@ class SyncProvider extends ChangeNotifier {
   final AppDatabase _db;
   final Future<Novel> Function(String url)? addNovel;
   SyncthingConfig _config;
+
+  /// Imports an EPUB that another device shared; set once the library is
+  /// up.
+  Future<Novel> Function(Uint8List bytes)? importBook;
 
   /// Called after a sync changed something here, with feeds added from
   /// another device (to fetch).
@@ -146,6 +151,7 @@ class SyncProvider extends ChangeNotifier {
         _db,
         _config,
         addNovel: addNovel,
+        importBook: importBook,
       ).run();
       _lastSync = DateTime.now();
       _devices = report.devices;
@@ -154,6 +160,23 @@ class SyncProvider extends ChangeNotifier {
           : 'Update Scry to read ${report.skipped.join(', ')}';
       if (report.changed) onChanged?.call(report.newFeedIds);
     });
+  }
+
+  /// Puts an imported EPUB in the shared folder for the other devices.
+  Future<void> shareBook(
+    Uint8List bytes, {
+    required String title,
+    String? author,
+  }) async {
+    if (!enabled) return;
+    await _guard(
+      () => SyncthingSync.shareBook(
+        _config.folder,
+        bytes,
+        title: title,
+        author: author,
+      ),
+    );
   }
 
   Future<void> _guard(Future<void> Function() body) async {

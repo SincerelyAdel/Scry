@@ -23,10 +23,14 @@ import '../models/topic.dart';
 /// devices write the same file, Syncthing never has a conflict to resolve,
 /// and a device that was away catches up from whatever files are there.
 ///
-/// Article text, images and saved chapters aren't shared: each device
-/// fetches those itself.
+/// Imported EPUB books travel as files in the folder's `books` folder:
+/// importing one puts a copy there, and another device without the book
+/// imports it from there.
+///
+/// Article text, images and saved chapters from the site aren't shared:
+/// each device fetches those itself.
 class SyncthingSync {
-  SyncthingSync(this._db, this.config, {this.addNovel});
+  SyncthingSync(this._db, this.config, {this.addNovel, this.importBook});
 
   final AppDatabase _db;
   final SyncthingConfig config;
@@ -35,6 +39,53 @@ class SyncthingSync {
   /// device. Needs the network; when it fails the novel is tried again on
   /// the next sync.
   final Future<Novel> Function(String url)? addNovel;
+
+  /// Imports an EPUB file's bytes, for a book imported on another device.
+  /// Left out in the background worker, so books are imported when the app
+  /// next syncs.
+  final Future<Novel> Function(Uint8List bytes)? importBook;
+
+  static const booksFolder = 'books';
+
+  /// The file a book with [novelKey] is kept as in the books folder.
+  static String bookFileName(String novelKey) {
+    var name = novelKey
+        .replaceFirst('epub:', '')
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+        .replaceAll(RegExp(r'^-+|-+$'), '');
+    if (name.length > 120) name = name.substring(0, 120);
+    return '${name.isEmpty ? 'book' : name}.epub';
+  }
+
+  /// Puts a copy of an imported EPUB in [folder]'s books folder, unless
+  /// one is there already.
+  static Future<void> shareBook(
+    String folder,
+    Uint8List bytes, {
+    required String title,
+    String? author,
+  }) async {
+    final key = AppDatabase.novelSyncKey(
+      Novel(
+        url: '',
+        bookId: -1,
+        title: title,
+        author: author,
+        addedDate: DateTime.now(),
+        source: NovelSource.epub,
+      ),
+    );
+    final dir = Directory(p.join(folder, booksFolder));
+    await dir.create(recursive: true);
+    final file = File(p.join(dir.path, bookFileName(key)));
+    if (await file.exists()) return;
+    final temp = File(p.join(dir.path, '.syncthing.${bookFileName(key)}.tmp'));
+    await temp.writeAsBytes(bytes, flush: true);
+    await temp.rename(file.path);
+  }
+
+  File _bookFile(String novelKey) =>
+      File(p.join(config.folder, booksFolder, bookFileName(novelKey)));
 
   static const format = 1;
   static const _prefix = 'scry-';
@@ -74,6 +125,7 @@ class SyncthingSync {
       );
       await merge(json, report);
     }
+    await _dropRemovedBooks();
     await _writeOwn(dir);
     return report;
   }
@@ -84,6 +136,20 @@ class SyncthingSync {
     final dir = Directory(config.folder);
     if (!await dir.exists()) await dir.create(recursive: true);
     await _writeOwn(dir);
+  }
+
+  /// A book removed from the library is removed from the books folder,
+  /// so Syncthing removes it everywhere.
+  Future<void> _dropRemovedBooks() async {
+    for (final t in await _db.tombstones()) {
+      if (t.kind != SyncKind.novel || !t.key.startsWith('epub:')) continue;
+      final file = _bookFile(t.key);
+      try {
+        if (await file.exists()) await file.delete();
+      } on FileSystemException {
+        // Next time.
+      }
+    }
   }
 
   Future<List<File>> _otherFiles(Directory dir) async {
@@ -156,12 +222,14 @@ class SyncthingSync {
             'title': n.title,
             'author': n.author,
             'addedAt': n.addedDate.millisecondsSinceEpoch,
+            'readAt': n.readAt?.millisecondsSinceEpoch ?? 0,
+            'reading': n.reading,
+            'lastEnd': n.lastEnd,
             if (n.started) ...{
               'chapterUrl': n.chapterUrl,
               'chapterTitle': n.chapterTitle,
               'chapterNumber': n.chapterNumber,
               'progress': n.chapterProgress,
-              'readAt': n.readAt?.millisecondsSinceEpoch ?? 0,
             },
           },
       ],
@@ -175,8 +243,10 @@ class SyncthingSync {
                 row['chapterUrl'] as String,
                 row['fromParagraph'] as int,
                 row['toParagraph'] as int,
+                reading: (row['reading'] as int?) ?? 1,
               ),
               'novel': novelKey,
+              'reading': (row['reading'] as int?) ?? 1,
               'novelTitle': row['novelTitle'],
               'chapterUrl': row['chapterUrl'],
               'chapterNumber': row['chapterNumber'],
@@ -304,38 +374,47 @@ class SyncthingSync {
         final url = item['url'] as String?;
         final addedAt = (item['addedAt'] as int?) ?? 0;
         final removedAt = await _db.tombstoneAt(SyncKind.novel, key);
-        // Imported books can't be fetched; they have to be imported on
-        // each device. Their place carries over once they are.
-        if (url == null || addNovel == null) continue;
         if (removedAt != null && removedAt >= addedAt) continue;
         try {
-          mine = await addNovel!(url);
+          if (url != null) {
+            if (addNovel == null) continue;
+            mine = await addNovel!(url);
+          } else {
+            // An imported book: from the books folder, once Syncthing has
+            // brought the file.
+            final file = _bookFile(key);
+            if (importBook == null || !await file.exists()) continue;
+            mine = await importBook!(await file.readAsBytes());
+          }
           local[key] = mine;
           report.changed = true;
         } catch (e) {
-          debugPrint('Syncthing: could not add $url: $e');
+          debugPrint('Syncthing: could not add $key: $e');
           continue;
         }
       }
       final readAt = (item['readAt'] as int?) ?? 0;
       final number = (item['chapterNumber'] as int?) ?? 0;
       final remoteUrl = item['chapterUrl'] as String?;
-      if (remoteUrl == null ||
-          readAt <= (mine.readAt?.millisecondsSinceEpoch ?? 0)) {
-        continue;
-      }
-      final chapterUrl = await _localChapterUrl(mine, remoteUrl, number);
-      if (chapterUrl == null) continue;
+      if (readAt <= (mine.readAt?.millisecondsSinceEpoch ?? 0)) continue;
+      // No chapter: a new reading that hasn't started yet.
+      final chapterUrl = remoteUrl == null
+          ? null
+          : await _localChapterUrl(mine, remoteUrl, number);
+      if (remoteUrl != null && chapterUrl == null) continue;
       await _db.setNovelProgress(
         mine.id!,
         chapterUrl: chapterUrl,
-        chapterTitle: item['chapterTitle'] as String?,
-        chapterNumber: number,
-        chapterProgress: ((item['progress'] as num?) ?? 0).toDouble().clamp(
-          0.0,
-          1.0,
-        ),
+        chapterTitle: chapterUrl == null
+            ? null
+            : item['chapterTitle'] as String?,
+        chapterNumber: chapterUrl == null ? 0 : number,
+        chapterProgress: chapterUrl == null
+            ? 0
+            : ((item['progress'] as num?) ?? 0).toDouble().clamp(0.0, 1.0),
         readAt: readAt,
+        reading: (item['reading'] as int?) ?? mine.reading,
+        lastEnd: (item['lastEnd'] as int?) ?? mine.lastEnd,
       );
       report.changed = true;
     }
@@ -426,6 +505,7 @@ class SyncthingSync {
             (item['savedAt'] as int?) ?? at,
           ),
           character: item['character'] as String?,
+          reading: (item['reading'] as int?) ?? 1,
         ),
         updatedAt: at,
       );
@@ -448,6 +528,7 @@ class SyncthingSync {
             row['chapterUrl'] as String,
             row['fromParagraph'] as int,
             row['toParagraph'] as int,
+            reading: (row['reading'] as int?) ?? 1,
           ): (
             id: row['passageId'] as int,
             at: (row['updatedAt'] ?? row['savedAt']) as int,

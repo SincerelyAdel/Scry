@@ -87,6 +87,7 @@ class _ScryAppState extends State<ScryApp> {
     };
     _articles.onCountsChanged = _feeds.load;
 
+    widget.sync.importBook = _novels.importBook;
     // Another device's changes came in through Syncthing.
     widget.sync.onChanged = (newFeedIds) async {
       await _feeds.load();

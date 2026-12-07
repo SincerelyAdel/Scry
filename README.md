@@ -109,11 +109,16 @@ folder, and Syncthing copies that folder between your devices.
 
 What's shared: feeds and their tags, which articles are read, starred or
 deleted, the novels in the library (ranobes.net novels are added on the
-other devices by their link) with your place in each, and saved passages
-with their characters. Imported EPUB books aren't copied; import the same
-book on each device and your place and passages carry over, matched by
-title and author. Article text, pictures, saved chapters and settings stay
-on each device.
+other devices by their link) with your place in each and which reading
+you're on, and saved passages with their characters and readings.
+
+Imported EPUB books go through the folder too: importing a book puts a copy
+of the file in `books/`, and the other devices import it from there. A
+book imported before sync was turned on is shared the next time you pick
+its file in **Import EPUB** (choosing to read it again or cancelling still
+shares it). Removing a book removes its file, so it goes everywhere.
+Article text, pictures, chapters saved from the site and settings stay on
+each device.
 
 How it works:
 

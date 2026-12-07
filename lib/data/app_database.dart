@@ -23,7 +23,7 @@ class AppDatabase {
   final Database _db;
 
   static const _fileName = 'scry.db';
-  static const _version = 17;
+  static const _version = 18;
 
   /// Opens (and creates or migrates) the database.
   ///
@@ -107,6 +107,7 @@ class AppDatabase {
     await _addSiteUrls(db);
     await _addPassages(db);
     await _addCharacters(db);
+    await _addReadings(db);
     await _addSyncState(db);
   }
 
@@ -223,6 +224,9 @@ class AppDatabase {
     if (from < 17) {
       if (await _addSyncState(db)) await _backfillSyncState(db);
     }
+    // Re-reads were version 16 on the tome-rename branch, which never
+    // reached main; databases from main's 16 and 17 don't have them.
+    if (from < 18) await _addReadings(db);
   }
 
   /// Added in version 16 (run again in 17): what Syncthing sync needs to
@@ -303,6 +307,22 @@ class AppDatabase {
   /// the reader.
   static Future<void> _addCharacters(DatabaseExecutor db) async {
     await db.execute('ALTER TABLE passages ADD COLUMN character TEXT');
+  }
+
+  /// Added in version 18 (16 on the tome-rename branch): re-reading a book
+  /// on the same entry. Which reading the novel is on and where the one
+  /// before ended, and which reading each passage was saved on.
+  static Future<void> _addReadings(DatabaseExecutor db) async {
+    // A database from the tome-rename build has them already.
+    Future<void> add(String table, String column) async {
+      final columns = await db.rawQuery('PRAGMA table_info($table)');
+      if (columns.any((c) => c['name'] == column.split(' ').first)) return;
+      await db.execute('ALTER TABLE $table ADD COLUMN $column');
+    }
+
+    await add('novels', 'reading INTEGER NOT NULL DEFAULT 1');
+    await add('novels', 'lastEnd INTEGER NOT NULL DEFAULT 0');
+    await add('passages', 'reading INTEGER NOT NULL DEFAULT 1');
   }
 
   /// Added in version 13: chapters from an EPUB added to a ranobes.net
@@ -819,13 +839,17 @@ class AppDatabase {
 
   /// Moves the reader's place in a novel, from another device. Only these
   /// columns, so the chapter counts stay this device's own.
+  /// A null [chapterUrl] means the reading hasn't started (just after
+  /// Read again).
   Future<void> setNovelProgress(
     int novelId, {
-    required String chapterUrl,
+    required String? chapterUrl,
     required String? chapterTitle,
     required int chapterNumber,
     required double chapterProgress,
     required int readAt,
+    required int reading,
+    required int lastEnd,
   }) async {
     await _db.update(
       'novels',
@@ -835,6 +859,8 @@ class AppDatabase {
         'chapterNumber': chapterNumber,
         'chapterProgress': chapterProgress,
         'readAt': readAt,
+        'reading': reading,
+        'lastEnd': lastEnd,
       },
       where: 'id = ?',
       whereArgs: [novelId],
@@ -1149,6 +1175,33 @@ class AppDatabase {
     );
   }
 
+  /// Moves passages to another copy of their book, all or none.
+  ///
+  /// Their sync keys change, so the old ones are recorded as removed and
+  /// other devices drop the copies they have under them.
+  Future<void> movePassages(List<Passage> passages) async {
+    final oldKeys = {for (final p in passages) p.id!: await _passageKey(p.id!)};
+    final batch = _db.batch();
+    final now = _now();
+    for (final p in passages) {
+      batch.update(
+        'passages',
+        {...p.toMap(), 'updatedAt': now},
+        where: 'id = ?',
+        whereArgs: [p.id],
+      );
+    }
+    await batch.commit(noResult: true);
+    for (final p in passages) {
+      final before = oldKeys[p.id];
+      final after = await _passageKey(p.id!);
+      if (before != null && before != after) {
+        await _addTombstone(SyncKind.passage, before, now);
+      }
+      if (after != null) await _clearTombstone(SyncKind.passage, after);
+    }
+  }
+
   Future<void> deletePassage(int id, {int? at}) async {
     final key = await _passageKey(id);
     await _db.delete('passages', where: 'id = ?', whereArgs: [id]);
@@ -1177,14 +1230,16 @@ class AppDatabase {
     int chapterNumber,
     String chapterUrl,
     int from,
-    int to,
-  ) {
+    int to, {
+    int reading = 1,
+  }) {
     // Imported books' chapter links differ between devices; the number
     // doesn't. Site chapters keep their link in case the number is unknown.
     final chapter = chapterUrl.startsWith('epub://')
         ? '#$chapterNumber'
         : chapterUrl;
-    return '$novelKey|$chapter|$from-$to';
+    // The same paragraphs saved on another reading are another passage.
+    return '$novelKey|$chapter|$from-$to${reading > 1 ? '|r$reading' : ''}';
   }
 
   Future<String?> _passageKey(int id) async {
@@ -1192,7 +1247,7 @@ class AppDatabase {
       '''
       SELECT n.*, p.chapterUrl AS pChapterUrl,
              p.chapterNumber AS pChapterNumber, p.fromParagraph,
-             p.toParagraph
+             p.toParagraph, p.reading AS pReading
       FROM passages p JOIN novels n ON n.id = p.novelId
       WHERE p.id = ?
     ''',
@@ -1206,6 +1261,7 @@ class AppDatabase {
       row['pChapterUrl'] as String,
       row['fromParagraph'] as int,
       row['toParagraph'] as int,
+      reading: (row['pReading'] as int?) ?? 1,
     );
   }
 
