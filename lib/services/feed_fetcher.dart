@@ -222,16 +222,32 @@ class DioFeedFetcher implements FeedFetcher {
       RanobesSession.appliesTo(url) ? RanobesSession.headers() : null;
 
   /// The check page can also come back with a 200; it's small and talks
-  /// about a captcha, where real pages are large and don't.
+  /// about a captcha, where real pages are large and don't. Every page of
+  /// the site's engine (DataLife Engine) carries a `dle_captcha_type`
+  /// setting, so that word alone isn't enough: a page with the site's own
+  /// content (a chapter, a novel, a list) is never the check.
   static bool _isHumanCheck(String url, String body) {
     if (!RanobesSession.appliesTo(url) || body.length > 60 * 1024) {
       return false;
     }
-    final text = body.toLowerCase();
-    final isCheck = text.contains('captcha') || text.contains('are you human');
+    if (_realPage.hasMatch(body)) return false;
+    final text = body.toLowerCase().replaceAll(_engineSetting, '');
+    final isCheck =
+        text.contains('captcha') ||
+        text.contains('are you human') ||
+        text.contains('check.ddos-guard.net');
     if (isCheck) RanobesSession.markBlocked();
     return isCheck;
   }
+
+  /// Markers of ranobes.net's own pages (see HumanCheckScreen).
+  static final _realPage = RegExp(
+    r'id="arrticle"|class="[^"]*\br-fullstory-spec\b|'
+    r'<article[^>]*class="[^"]*\bshortstory\b|window\.__DATA__',
+  );
+
+  /// The engine's captcha settings, on every page of the site.
+  static final _engineSetting = RegExp(r'dle_captcha\w*');
 
   /// The exception to throw for [e]. ranobes.net answers its human check
   /// with 429 (sometimes 403 or 503); that pauses requests to the site.
