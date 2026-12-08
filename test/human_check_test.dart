@@ -90,6 +90,30 @@ void main() {
   });
 
   test(
+    'the engine\'s captcha setting on a normal page isn\'t the check',
+    () async {
+      // Every ranobes.net page carries this, and chapter lists are ~45 KB.
+      const page =
+          '<html><script>var dle_captcha_type  = \'0\';</script>'
+          '<script>window.__DATA__ = {"chapters": []};</script></html>';
+      final fetcher = _fetcher(_Adapter(200, page));
+      final doc = await fetcher.fetchText(_chapterList);
+      expect(doc.body, page);
+      expect(RanobesSession.blocked, isFalse);
+
+      // Even without the page's own markup, the setting alone isn't enough.
+      final bare = _fetcher(
+        _Adapter(
+          200,
+          "<html><script>var dle_captcha_type = '0';</script></html>",
+        ),
+      );
+      await bare.fetchText(_chapterList);
+      expect(RanobesSession.blocked, isFalse);
+    },
+  );
+
+  test(
     'ranobes.net gets the passed browser\'s identity; feeds don\'t',
     () async {
       await RanobesSession.save(userAgent: 'TestBrowser/1', cookies: 'pass=1');
