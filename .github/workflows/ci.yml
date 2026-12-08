@@ -17,5 +17,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
       - run: flutter pub get
       - run: dart format --output=none --set-exit-if-changed lib test
+      # Flutter 3.47+ marks package:flutter/material.dart deprecated (moving to
+      # material_ui); keep those infos visible without failing the build.
       - run: flutter analyze --no-fatal-infos
       - run: flutter test

@@ -57,6 +57,20 @@ class FeedsProvider extends ChangeNotifier {
     return result;
   }
 
+  /// Refreshes all feeds when none has been fetched for [age], here or by
+  /// the background worker. Android may put the worker off for hours, so
+  /// coming back to the app catches up.
+  Future<void> refreshIfStale(Duration age) async {
+    await load();
+    if (_feeds.isEmpty) return;
+    final newest = _feeds
+        .map((f) => f.lastUpdated)
+        .whereType<DateTime>()
+        .fold<DateTime?>(null, (a, b) => a == null || b.isAfter(a) ? b : a);
+    if (newest != null && DateTime.now().difference(newest) < age) return;
+    await refreshAll();
+  }
+
   /// Refreshes all feeds. Concurrent calls share the in-flight refresh by
   /// returning an empty result list.
   Future<List<RefreshResult>> refreshAll() async {

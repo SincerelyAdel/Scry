@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import '../data/app_database.dart' show searchWords;
 import '../data/feed_repository.dart';
 import '../models/article.dart';
 import '../models/article_sort.dart';
@@ -28,6 +29,7 @@ class ArticlesProvider extends ChangeNotifier {
   int? _feedId;
   Topic? _topic;
   String? _feedTitle;
+  String _search = '';
   bool _loading = false;
   bool _loaded = false;
   bool _hasMore = true;
@@ -52,6 +54,11 @@ class ArticlesProvider extends ChangeNotifier {
   /// When set, the inbox shows a single feed.
   int? get feedId => _feedId;
   String? get feedTitle => _feedTitle;
+
+  /// Keywords the inbox is filtered by; empty shows everything. Combines
+  /// with the tag, feed and All / Unread / Starred.
+  String get search => _search;
+  bool get searching => searchWords(_search).isNotEmpty;
 
   bool get loading => _loading;
   bool get loaded => _loaded;
@@ -120,6 +127,20 @@ class ArticlesProvider extends ChangeNotifier {
     if (topic == _topic) return;
     _topic = topic;
     _articles = const [];
+    _view++;
+    reload();
+  }
+
+  /// Filters the inbox to articles holding every word of [query].
+  void setSearch(String query) {
+    if (query == _search) return;
+    final changed =
+        searchWords(query).join('\u0000') !=
+        searchWords(_search).join('\u0000');
+    _search = query;
+    if (!changed) return;
+    // Keeps the old rows until the new ones arrive, so typing doesn't
+    // flash an empty list.
     _view++;
     reload();
   }
@@ -198,6 +219,7 @@ class ArticlesProvider extends ChangeNotifier {
       starredOnly: _show == InboxShow.starred,
       feedId: _feedId,
       topic: _topic,
+      search: searching ? _search : null,
       limit: limit,
       offset: offset,
     );
