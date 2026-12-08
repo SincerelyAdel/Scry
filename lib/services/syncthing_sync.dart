@@ -217,6 +217,12 @@ class SyncthingSync {
       'novels': [
         for (final n in novels)
           {
+            // A chapter read from an EPUB added to a site novel has a link
+            // only this device knows; the site's link goes along.
+            if (!n.isImported &&
+                n.chapterUrl != null &&
+                !n.chapterUrl!.startsWith('http'))
+              'chapterSiteUrl': await _db.siteUrlOf(n.id!, n.chapterUrl!),
             'key': novelKeys[n.id],
             'url': n.isImported ? null : n.url,
             'title': n.title,
@@ -246,6 +252,7 @@ class SyncthingSync {
                 reading: (row['reading'] as int?) ?? 1,
               ),
               'novel': novelKey,
+              'novelAuthor': row['nAuthor'],
               'reading': (row['reading'] as int?) ?? 1,
               'novelTitle': row['novelTitle'],
               'chapterUrl': row['chapterUrl'],
@@ -359,17 +366,38 @@ class SyncthingSync {
     }
   }
 
+  /// Title words, for matching copies of one book whose details differ a
+  /// little (punctuation, or an author only one copy has).
+  static String _plain(String s) =>
+      s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim();
+
+  /// This device's copy of an imported book from another device, matched
+  /// by title, and by author when both copies have one.
+  static Novel? _sameBook(Iterable<Novel> novels, Map<String, Object?> item) {
+    final title = item['title'] as String?;
+    if (title == null) return null;
+    final author = item['author'] as String?;
+    for (final n in novels) {
+      if (!n.isImported || _plain(n.title) != _plain(title)) continue;
+      final a = n.author;
+      if (a == null || author == null || _plain(a) == _plain(author)) {
+        return n;
+      }
+    }
+    return null;
+  }
+
   Future<void> _mergeNovels(
     List<Map<String, Object?>> novels,
     SyncReport report,
   ) async {
-    final local = {
-      for (final n in await _db.listNovels()) AppDatabase.novelSyncKey(n): n,
-    };
+    final all = await _db.listNovels();
+    final local = {for (final n in all) AppDatabase.novelSyncKey(n): n};
     for (final item in novels) {
       final key = item['key'] as String?;
       if (key == null) continue;
-      var mine = local[key];
+      var mine =
+          local[key] ?? (key.startsWith('epub:') ? _sameBook(all, item) : null);
       if (mine == null) {
         final url = item['url'] as String?;
         final addedAt = (item['addedAt'] as int?) ?? 0;
@@ -400,7 +428,15 @@ class SyncthingSync {
       // No chapter: a new reading that hasn't started yet.
       final chapterUrl = remoteUrl == null
           ? null
-          : await _localChapterUrl(mine, remoteUrl, number);
+          : await _localChapterUrl(
+              mine,
+              remoteUrl,
+              number,
+              siteUrl: item['chapterSiteUrl'] as String?,
+            );
+      if (remoteUrl != null && chapterUrl == null) {
+        debugPrint('Syncthing: no chapter here for $remoteUrl ($key)');
+      }
       if (remoteUrl != null && chapterUrl == null) continue;
       await _db.setNovelProgress(
         mine.id!,
@@ -423,7 +459,12 @@ class SyncthingSync {
   /// The link on this device for chapter [number] of [novel], given its
   /// link on another device. Imported chapters' links are made up on each
   /// device, so they're found by number.
-  Future<String?> _localChapterUrl(Novel novel, String url, int number) async {
+  Future<String?> _localChapterUrl(
+    Novel novel,
+    String url,
+    int number, {
+    String? siteUrl,
+  }) async {
     if (novel.isImported) {
       return number > 0 ? '${novel.url}/$number' : null;
     }
@@ -431,7 +472,15 @@ class SyncthingSync {
       final indexed = await _db.indexedChapter(novel.id!, number);
       if (indexed != null) return indexed.url;
     }
-    return url.startsWith('http') ? url : null;
+    // A site link, or the site's link for a chapter the other device reads
+    // from an added EPUB. If this device has its own copy of that chapter,
+    // that opens.
+    for (final link in [url, ?siteUrl]) {
+      if (!link.startsWith('http')) continue;
+      final indexed = await _db.indexedChapterAt(novel.id!, link);
+      return indexed?.url ?? link;
+    }
+    return null;
   }
 
   Future<void> _mergeArticles(
@@ -461,13 +510,26 @@ class SyncthingSync {
   ) async {
     if (passages.isEmpty) return;
     final local = await _localPassages();
-    final novels = {
-      for (final n in await _db.listNovels()) AppDatabase.novelSyncKey(n): n,
-    };
+    final all = await _db.listNovels();
+    final novels = {for (final n in all) AppDatabase.novelSyncKey(n): n};
     for (final item in passages) {
-      final key = item['key'] as String?;
+      final remoteKey = item['key'] as String?;
+      final remoteNovel = item['novel'] as String?;
       final at = item['at'] as int?;
-      if (key == null || at == null) continue;
+      if (remoteKey == null || remoteNovel == null || at == null) continue;
+      final novel =
+          novels[remoteNovel] ??
+          (remoteNovel.startsWith('epub:')
+              ? _sameBook(all, {
+                  'title': item['novelTitle'],
+                  'author': item['novelAuthor'],
+                })
+              : null);
+      // Keyed by this device's name for the book, when it differs.
+      final key = novel != null && remoteKey.startsWith('$remoteNovel|')
+          ? AppDatabase.novelSyncKey(novel) +
+                remoteKey.substring(remoteNovel.length)
+          : remoteKey;
       final mine = local[key];
       if (mine != null) {
         if (mine.at < at && mine.character != item['character']) {
@@ -482,7 +544,6 @@ class SyncthingSync {
       }
       final removedAt = await _db.tombstoneAt(SyncKind.passage, key);
       if (removedAt != null && removedAt >= at) continue;
-      final novel = novels[item['novel']];
       if (novel == null) continue;
       final number = (item['chapterNumber'] as int?) ?? 0;
       final chapterUrl = await _localChapterUrl(

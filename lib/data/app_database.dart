@@ -1034,6 +1034,19 @@ class AppDatabase {
     return rows.isEmpty ? null : _chapterRef(rows.first);
   }
 
+  /// The site's link for a chapter read from an added EPUB ([url] is its
+  /// saved copy), or null.
+  Future<String?> siteUrlOf(int novelId, String url) async {
+    final rows = await _db.query(
+      'chapter_index',
+      columns: ['siteUrl'],
+      where: 'novelId = ? AND url = ?',
+      whereArgs: [novelId, url],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : rows.first['siteUrl'] as String?;
+  }
+
   /// Puts [chapters] (by number) in place of the novel's chapters with
   /// those numbers, to read from the phone; [url] names each one's saved
   /// copy. Chapters added before from another EPUB are replaced.

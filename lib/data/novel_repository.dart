@@ -253,6 +253,15 @@ class NovelRepository {
     required int number,
     required double progress,
   }) async {
+    // Opening the reader where it was left isn't reading: saving it would
+    // make this device's place the newest, and Syncthing sync would then
+    // carry it over a place read further on another device.
+    final stored = await _db.getNovel(novel.id!) ?? novel;
+    if (stored.chapterUrl == chapter.url &&
+        stored.chapterNumber == number &&
+        (stored.chapterProgress - progress).abs() < 0.02) {
+      return stored;
+    }
     // A chapter past the known count means new ones came out.
     final count = number > novel.chapterCount ? number : novel.chapterCount;
     final updated = novel.copyWith(

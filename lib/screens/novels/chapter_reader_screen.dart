@@ -91,14 +91,54 @@ class _ChapterReaderScreenState extends State<ChapterReaderScreen> {
     super.initState();
     _novels = context.read<NovelsProvider>();
     _novel = _novels.byId(widget.novelId)!;
+    _novels.addListener(_onLibraryChanged);
     _scroll.addListener(_onScroll);
     _pendingFocus = widget.focus;
     WakelockPlus.enable().ignore();
     _open(widget.url, widget.number, restore: true);
   }
 
+  /// Syncthing brought a place read further on another device while this
+  /// one was open (say, picked up after reading on the phone): go there,
+  /// rather than saving this stale place over it.
+  void _onLibraryChanged() {
+    if (_saving || _loading) return;
+    final fresh = _novels.byId(widget.novelId);
+    final url = fresh?.chapterUrl;
+    if (fresh == null || url == null) return;
+    final before = _novel.readAt;
+    final after = fresh.readAt;
+    if (after == null || (before != null && !after.isAfter(before))) return;
+    _novel = fresh;
+    if (url == _chapter?.url) {
+      if ((fresh.chapterProgress - _progress.value).abs() < 0.02) return;
+      _saveTimer?.cancel();
+      if (_scroll.hasClients) {
+        _scroll.jumpTo(
+          fresh.chapterProgress * _scroll.position.maxScrollExtent,
+        );
+      }
+    } else {
+      _open(url, fresh.chapterNumber, restore: true);
+    }
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          persist: false,
+          content: Text(
+            fresh.chapterNumber > 0
+                ? 'Moved to chapter ${fresh.chapterNumber}, '
+                      'where you left off on another device'
+                : 'Moved to where you left off on another device',
+          ),
+        ),
+      );
+  }
+
   @override
   void dispose() {
+    _novels.removeListener(_onLibraryChanged);
     _saveTimer?.cancel();
     _save();
     WakelockPlus.disable().ignore();
@@ -164,15 +204,22 @@ class _ChapterReaderScreenState extends State<ChapterReaderScreen> {
     _saveTimer = Timer(const Duration(seconds: 1), _save);
   }
 
+  bool _saving = false;
+
   Future<void> _save({double? progress}) async {
     final chapter = _chapter;
     if (chapter == null) return;
-    _novel = await _novels.saveProgress(
-      _novel,
-      chapter: chapter,
-      number: _number,
-      progress: progress ?? _progress.value,
-    );
+    _saving = true;
+    try {
+      _novel = await _novels.saveProgress(
+        _novel,
+        chapter: chapter,
+        number: _number,
+        progress: progress ?? _progress.value,
+      );
+    } finally {
+      _saving = false;
+    }
   }
 
   void _next() {
