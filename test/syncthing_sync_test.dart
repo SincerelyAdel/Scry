@@ -415,4 +415,91 @@ void main() {
     final passages = await tablet.novels.listPassages();
     expect(passages.map((p) => p.reading).toSet(), {1, 2});
   });
+
+  test(
+    'opening the reader on a device left behind keeps the newer place',
+    () async {
+      final onPhone = await phone.novels.addNovel(novelUrl);
+      final onTablet = await tablet.novels.addNovel(novelUrl);
+      final two = await tablet.novels.chapter(onTablet, chapter2Url);
+      final atTwo = await tablet.novels.saveProgress(
+        onTablet,
+        chapter: two,
+        number: 2,
+        progress: 0.3,
+      );
+      await _tick();
+      final three = await phone.novels.chapter(onPhone, chapter3Url);
+      await phone.novels.saveProgress(
+        onPhone,
+        chapter: three,
+        number: 3,
+        progress: 0.6,
+      );
+      await phone.sync();
+      await _tick();
+      // The tablet's reader opens where it was, before it has synced.
+      final reopened = await tablet.novels.saveProgress(
+        atTwo,
+        chapter: two,
+        number: 2,
+        progress: 0.3,
+      );
+      expect(
+        reopened.readAt!.millisecondsSinceEpoch,
+        atTwo.readAt!.millisecondsSinceEpoch,
+      );
+      await tablet.sync();
+      final now = (await tablet.novels.listNovels()).single;
+      expect(now.chapterNumber, 3);
+      expect(now.chapterProgress, closeTo(0.6, 0.001));
+      await phone.sync();
+      expect((await phone.novels.listNovels()).single.chapterNumber, 3);
+    },
+  );
+
+  test(
+    'copies of a book with slightly different details still match',
+    () async {
+      final book = await phone.novels.importBook(
+        _epub,
+        coverDir: Directory.systemTemp.path,
+      );
+      await tablet.novels.importBook(
+        EpubBook(
+          title: 'The Lantern Below the Sea!',
+          author: null,
+          chapters: _epub.chapters,
+        ),
+        coverDir: Directory.systemTemp.path,
+      );
+      final chapter = await phone.novels.chapter(book, '${book.url}/3');
+      await phone.novels.saveProgress(
+        book,
+        chapter: chapter,
+        number: 3,
+        progress: 0.2,
+      );
+      await phone.novels.savePassage(
+        Passage(
+          novelId: book.id!,
+          novelTitle: book.title,
+          chapterUrl: '${book.url}/3',
+          chapterNumber: 3,
+          chapterTitle: 'Chapter 3',
+          from: 0,
+          to: 0,
+          text: 'Text of chapter 3.',
+          savedAt: DateTime.now(),
+        ),
+      );
+      await phone.sync();
+      await tablet.sync();
+      await tablet.sync();
+      final onTablet = (await tablet.novels.listNovels()).single;
+      expect(onTablet.chapterNumber, 3);
+      // Once, however often it syncs.
+      expect(await tablet.novels.listPassages(), hasLength(1));
+    },
+  );
 }
