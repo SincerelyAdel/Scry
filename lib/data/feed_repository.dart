@@ -163,6 +163,7 @@ class FeedRepository {
     bool starredOnly = false,
     int? feedId,
     Topic? topic,
+    String? search,
     int limit = 100,
     int offset = 0,
   }) {
@@ -172,6 +173,7 @@ class FeedRepository {
       starredOnly: starredOnly,
       feedId: feedId,
       topic: topic,
+      search: search,
       limit: limit,
       offset: offset,
     );

@@ -45,6 +45,11 @@ The icon is that ball, painted in gold and purple brush strokes.
   On tablets the feed list sits beside the articles: tap a feed to see only
   its articles, and combine it with the tag chips. Under a tag, the list
   shows every feed with articles that have it, counting only those.
+- **Search**: the magnifier in the inbox title searches by keyword. An
+  article matches when its title, author, text or feed name holds every
+  word you type (case ignored); put a "quoted phrase" in quotes to keep it
+  whole. It combines with the tag chips, the feed and All / Unread /
+  Starred, and Back closes it.
 - **Stars**: tap the star on a card or in the reader to keep an article for
   later; **Starred** lists them. Reading an article doesn't unstar it.
 - **Gestures**: in the inbox, swipe right to toggle read, swipe left to
@@ -83,7 +88,62 @@ The icon is that ball, painted in gold and purple brush strokes.
   `shared_preferences`.
 - **Background refresh** (Android): Workmanager refreshes feeds every 2 or 4
   hours (or never), only on a network and when the battery isn't low. Feeds
-  also refresh when the app opens and when you pull down in the inbox.
+  also refresh when the app opens, when it comes back to the front after
+  half an hour without a refresh, and when you pull down in the inbox.
+  Settings shows when the background refresh last ran and how it went, and
+  offers to turn off battery optimization for Scry: without that, Android
+  puts off background work for apps that aren't opened often, sometimes
+  for a day.
+- **Syncthing sync**: keeps several devices in step through a folder that
+  [Syncthing](https://syncthing.net) shares between them (Settings →
+  Syncthing). See [Syncing with Syncthing](#syncing-with-syncthing).
+
+## Syncing with Syncthing
+
+Scry doesn't talk to a server. It writes what it knows to a file in a
+folder, and Syncthing copies that folder between your devices.
+
+1. Install Syncthing (for example Syncthing-Fork from F-Droid) on each
+   device and pair them.
+2. In Scry, open **Settings → Syncthing**, turn on **Sync with Syncthing**
+   and allow **All files access** when Android asks (Android 11 and later
+   only let an app use a shared folder that way; Syncthing asks for the
+   same). The folder is `/storage/emulated/0/Documents/Scry` unless you
+   change it.
+3. In Syncthing, share that folder between the devices.
+
+What's shared: feeds and their tags, which articles are read, starred or
+deleted, the novels in the library (ranobes.net novels are added on the
+other devices by their link) with your place in each and which reading
+you're on, and saved passages with their characters and readings.
+
+Imported EPUB books go through the folder too: importing a book puts a copy
+of the file in `books/`, and the other devices import it from there. A
+book imported before sync was turned on is shared the next time you pick
+its file in **Import EPUB** (choosing to read it again or cancelling still
+shares it). Removing a book removes its file, so it goes everywhere.
+Article text, pictures, chapters saved from the site and settings stay on
+each device.
+
+How it works:
+
+- Each device writes only its own file, `scry-<device id>.json`, so
+  Syncthing never has two versions of a file to choose between. Each file
+  holds everything that device knows, so a device that was off for a week
+  catches up from whatever is in the folder.
+- Every change carries the time it was made. Reading another device's
+  file keeps, for each article, feed, novel or passage, whichever change
+  is newest. Removing a feed, novel or passage leaves a note (a
+  tombstone) so the other devices remove it too instead of bringing it
+  back.
+- Read or starred state for articles a device hasn't fetched yet waits
+  until they arrive.
+- Scry syncs when it opens, when it comes back to the front, every two
+  minutes while open, after each background refresh, and with **Sync
+  now**. It writes its file when it goes to the background. A file is only
+  rewritten when something in it changed, and is written under a name
+  Syncthing skips, then renamed, so other devices never see half a file.
+- Device clocks should be roughly right, since the newest change wins.
 
 ## Novels
 
@@ -136,6 +196,25 @@ the two sides; the choice is remembered.
 Parsing lives in `lib/services/ranobes.dart` (search results, the novel
 page, the chapter list's embedded JSON, chapter text); the site's markup is
 what it reads, so a redesign there would need changes here.
+
+## Changelog
+
+The third side of the app, next to Feeds and Novels: the official changelogs
+of popular AI models and tools, read straight from each provider with no
+server, account or API key. It started as the standalone ModelLog app.
+
+- 20 sources from 12 providers: Claude (API, Changelog, Claude Code), Gemini (API,
+  App, Agent Platform, CLI), OpenAI (API, ChatGPT, Models, ChatGPT & Codex),
+  xAI, DeepSeek, Perplexity, Qwen, Mistral, Cohere, Z.ai, MiniMax and GitHub
+  Copilot. URLs and parsing options are in `lib/changelog/sources.dart`.
+- Search, a filter by provider, "new only", and mark as read. Tablets show the
+  list and the open entry side by side.
+- Saved entries are only replaced by a download that parsed and passed its
+  checks, so one broken site never wipes what you have. **Source status**
+  (the heart icon) shows each source's last result.
+- It refreshes when opened if the last attempt is over 30 minutes old.
+- `flutter test tool/changelog_live_test.dart` checks every source against the
+  real sites.
 
 ## Getting started
 
@@ -195,12 +274,15 @@ lib/
     feed_fetcher.dart       Dio HTTP (interface, so tests use a fake)
     feed_parser.dart        RSS/Atom/RDF → ParsedFeed, plus feed discovery in HTML
     background_sync.dart    Workmanager dispatcher and scheduling (feeds,
-                            new chapter checks); opens its own DB connection
+                            new chapter checks, Syncthing after a refresh);
+                            opens its own DB connection
+    syncthing_sync.dart     Syncthing sync: writes this device's file,
+                            merges the others (newest change wins)
     chapter_alerts.dart     new chapter notifications
     ranobes.dart            reading ranobes.net pages
   state/                    ChangeNotifiers: settings, feeds, articles (inbox),
                             article images (background picture lookups),
-                            novels (the library)
+                            novels (the library), Syncthing sync
   screens/                  home shell, inbox, article detail, feeds, settings
     novels/                 library, add novel, novel page, chapter reader
   widgets/                  article tile, add-feed dialog, HTML renderer,

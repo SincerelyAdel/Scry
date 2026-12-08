@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -16,45 +18,81 @@ import '../widgets/ui.dart';
 import 'article_detail_screen.dart';
 
 /// Every subscribed feed's articles in one list.
-class InboxScreen extends StatelessWidget {
+class InboxScreen extends StatefulWidget {
   const InboxScreen({super.key});
+
+  @override
+  State<InboxScreen> createState() => _InboxScreenState();
+}
+
+class _InboxScreenState extends State<InboxScreen> {
+  /// Whether the search field replaces the title.
+  bool _searchOpen = false;
+
+  void _closeSearch() {
+    setState(() => _searchOpen = false);
+    context.read<ArticlesProvider>().setSearch('');
+  }
 
   @override
   Widget build(BuildContext context) {
     final articles = context.watch<ArticlesProvider>();
     final feeds = context.watch<FeedsProvider>();
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(articles.feedTitle ?? 'Inbox'),
-        leading: articles.feedId == null
-            ? null
-            : IconButton(
-                tooltip: 'Show all feeds',
-                icon: const Icon(Icons.close),
-                onPressed: () => articles.showFeed(null),
+    return PopScope(
+      // Back closes the search before it leaves the inbox.
+      canPop: !_searchOpen,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _searchOpen) _closeSearch();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: _searchOpen
+              ? _SearchField(initial: articles.search)
+              : Text(articles.feedTitle ?? 'Inbox'),
+          leading: _searchOpen
+              ? IconButton(
+                  tooltip: 'Close search',
+                  icon: const Icon(Icons.arrow_back),
+                  onPressed: _closeSearch,
+                )
+              : articles.feedId == null
+              ? null
+              : IconButton(
+                  tooltip: 'Show all feeds',
+                  icon: const Icon(Icons.close),
+                  onPressed: () => articles.showFeed(null),
+                ),
+          actions: [
+            if (!_searchOpen && feeds.feeds.isNotEmpty)
+              IconButton(
+                tooltip: 'Search articles',
+                icon: const Icon(Icons.search),
+                onPressed: () => setState(() => _searchOpen = true),
               ),
-        bottom: _Toolbar(
-          refreshing: feeds.refreshing,
-          wide: MediaQuery.sizeOf(context).width >= 900,
+          ],
+          bottom: _Toolbar(
+            refreshing: feeds.refreshing,
+            wide: MediaQuery.sizeOf(context).width >= 900,
+          ),
         ),
-      ),
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          final list = RefreshIndicator(
-            onRefresh: () => _refresh(context),
-            child: _body(context, articles, feeds),
-          );
-          // Tablets get the feed list beside the articles.
-          if (constraints.maxWidth < 900 || feeds.feeds.isEmpty) return list;
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(child: list),
-              const _FeedSidebar(),
-            ],
-          );
-        },
+        body: LayoutBuilder(
+          builder: (context, constraints) {
+            final list = RefreshIndicator(
+              onRefresh: () => _refresh(context),
+              child: _body(context, articles, feeds),
+            );
+            // Tablets get the feed list beside the articles.
+            if (constraints.maxWidth < 900 || feeds.feeds.isEmpty) return list;
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: list),
+                const _FeedSidebar(),
+              ],
+            );
+          },
+        ),
       ),
     );
   }
@@ -77,6 +115,15 @@ class InboxScreen extends StatelessWidget {
           icon: const Icon(Icons.add),
           label: const Text('Add feed'),
         ),
+      );
+    }
+    if (articles.articles.isEmpty && articles.searching) {
+      return EmptyState(
+        icon: Icons.search_off,
+        title: 'No matches',
+        message:
+            'No article here mentions "${articles.search.trim()}". '
+            'Try fewer words, or another tag or view.',
       );
     }
     if (articles.articles.isEmpty) {
@@ -154,6 +201,76 @@ class InboxScreen extends StatelessWidget {
               : "Couldn't refresh ${failed.length} feeds. "
                     'See the Feeds tab for details.',
         ),
+      ),
+    );
+  }
+}
+
+/// The keyword box that replaces the inbox title while searching. Waits
+/// for a pause in typing before it filters the list.
+class _SearchField extends StatefulWidget {
+  const _SearchField({required this.initial});
+
+  final String initial;
+
+  @override
+  State<_SearchField> createState() => _SearchFieldState();
+}
+
+class _SearchFieldState extends State<_SearchField> {
+  late final _controller = TextEditingController(text: widget.initial);
+  Timer? _debounce;
+
+  void _changed(String text) {
+    setState(() {}); // Shows or hides the clear button.
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 300), () {
+      if (mounted) context.read<ArticlesProvider>().setSearch(text);
+    });
+  }
+
+  void _clear() {
+    _debounce?.cancel();
+    _controller.clear();
+    setState(() {});
+    context.read<ArticlesProvider>().setSearch('');
+  }
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.palette;
+    return TextField(
+      controller: _controller,
+      autofocus: true,
+      textInputAction: TextInputAction.search,
+      onChanged: _changed,
+      onSubmitted: (text) {
+        _debounce?.cancel();
+        context.read<ArticlesProvider>().setSearch(text);
+      },
+      style: TextStyle(color: c.text, fontSize: 17),
+      decoration: InputDecoration(
+        hintText: 'Search articles',
+        hintStyle: TextStyle(color: c.faint),
+        border: InputBorder.none,
+        enabledBorder: InputBorder.none,
+        focusedBorder: InputBorder.none,
+        filled: false,
+        isDense: true,
+        suffixIcon: _controller.text.isEmpty
+            ? null
+            : IconButton(
+                tooltip: 'Clear',
+                icon: Icon(Icons.close, color: c.muted),
+                onPressed: _clear,
+              ),
       ),
     );
   }

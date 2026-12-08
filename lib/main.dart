@@ -13,6 +13,7 @@ import 'services/chapter_alerts.dart';
 import 'services/feed_fetcher.dart';
 import 'services/ranobes_session.dart';
 import 'state/settings_provider.dart';
+import 'state/sync_provider.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -27,6 +28,7 @@ Future<void> main() async {
   final fetcher = DioFeedFetcher();
   final repository = FeedRepository(db, fetcher);
   final novels = NovelRepository(db, fetcher);
+  final sync = await SyncProvider.create(prefs, db, addNovel: novels.addNovel);
 
   await BackgroundSync.initialize();
   unawaited(BackgroundSync.apply(settings.syncInterval));
@@ -38,6 +40,7 @@ Future<void> main() async {
       repository: repository,
       settings: settings,
       novels: novels,
+      sync: sync,
       openNovelId: launch?.novelId,
       openNovelPage: launch?.page ?? false,
     ),
