@@ -15,8 +15,8 @@ enum SyncInterval {
   final Duration? duration;
 }
 
-/// The app's two sides, switched from the header.
-enum AppMode { feeds, novels }
+/// The app's three sides, switched from the header.
+enum AppMode { feeds, novels, changelog }
 
 /// Novel text: serif or sans.
 enum NovelFont { serif, sans }

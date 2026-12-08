@@ -197,6 +197,25 @@ Parsing lives in `lib/services/ranobes.dart` (search results, the novel
 page, the chapter list's embedded JSON, chapter text); the site's markup is
 what it reads, so a redesign there would need changes here.
 
+## Changelog
+
+The third side of the app, next to Feeds and Novels: the official changelogs
+of popular AI models and tools, read straight from each provider with no
+server, account or API key. It started as the standalone ModelLog app.
+
+- 20 sources from 12 providers: Claude (API, Changelog, Claude Code), Gemini (API,
+  App, Agent Platform, CLI), OpenAI (API, ChatGPT, Models, ChatGPT & Codex),
+  xAI, DeepSeek, Perplexity, Qwen, Mistral, Cohere, Z.ai, MiniMax and GitHub
+  Copilot. URLs and parsing options are in `lib/changelog/sources.dart`.
+- Search, a filter by provider, "new only", and mark as read. Tablets show the
+  list and the open entry side by side.
+- Saved entries are only replaced by a download that parsed and passed its
+  checks, so one broken site never wipes what you have. **Source status**
+  (the heart icon) shows each source's last result.
+- It refreshes when opened if the last attempt is over 30 minutes old.
+- `flutter test tool/changelog_live_test.dart` checks every source against the
+  real sites.
+
 ## Getting started
 
 ```sh
