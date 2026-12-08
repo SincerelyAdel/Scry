@@ -14,6 +14,16 @@ import '../utils/images.dart';
 import '../services/ranobes.dart';
 import '../utils/readable.dart';
 
+/// The words of an inbox search: split on spaces, with "quoted phrases"
+/// kept whole. An article must hold all of them to match.
+List<String> searchWords(String? query) {
+  if (query == null) return const [];
+  return [
+    for (final m in RegExp(r'"([^"]*)"|(\S+)').allMatches(query))
+      if ((m[1] ?? m[2]!).trim() case final word when word.isNotEmpty) word,
+  ];
+}
+
 /// Thin wrapper over the SQLite database holding feeds and articles.
 ///
 /// All SQL lives here so the rest of the app only deals with models.
@@ -454,12 +464,16 @@ class AppDatabase {
   }
 
   /// Lightweight rows for the inbox. Leaves out summary and content.
+  ///
+  /// With a [search], only articles holding every one of its words (in any
+  /// case) in their title, author, summary, content or feed title are listed.
   Future<List<Article>> listArticles({
     ArticleSort sort = ArticleSort.newest,
     bool unreadOnly = false,
     bool starredOnly = false,
     int? feedId,
     Topic? topic,
+    String? search,
     int limit = 100,
     int offset = 0,
   }) async {
@@ -482,6 +496,10 @@ class AppDatabase {
     if (topic != null) {
       where.add(_hasTag);
       args.add('%,${topic.name},%');
+    }
+    for (final word in searchWords(search)) {
+      where.add(_matchesWord);
+      args.addAll(List.filled(5, '%${_escapeLike(word)}%'));
     }
     final rows = await _db.rawQuery(
       '''
@@ -521,6 +539,18 @@ class AppDatabase {
   /// (`%,ml,%`).
   static const _hasTag =
       "(',' || IFNULL(f.topic, '') || ',' || IFNULL(a.tags, '') || ',') LIKE ?";
+
+  /// True when the article mentions the word in the argument (`%word%`,
+  /// given once per column). SQLite's LIKE ignores case for ASCII letters.
+  static const _matchesWord =
+      "(a.title LIKE ? ESCAPE '!' OR IFNULL(a.author, '') LIKE ? ESCAPE '!' "
+      "OR IFNULL(a.summary, '') LIKE ? ESCAPE '!' "
+      "OR IFNULL(a.content, '') LIKE ? ESCAPE '!' "
+      "OR f.title LIKE ? ESCAPE '!')";
+
+  /// Makes `%`, `_` and the escape character `!` match themselves in LIKE.
+  static String _escapeLike(String word) =>
+      word.replaceAllMapped(RegExp('[!%_]'), (m) => '!${m[0]}');
 
   /// Sorts articles without a read time (arXiv papers, teasers whose full
   /// text isn't fetched yet) after the rest. Matches readMinutesFor.

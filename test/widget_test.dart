@@ -113,6 +113,29 @@ void main() {
     expect(find.text('4'), findsOneWidget);
   });
 
+  testWidgets('searching the inbox filters by keyword', (tester) async {
+    await seedFeeds(tester);
+    await pumpApp(tester);
+
+    await tester.tap(find.byTooltip('Search articles'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'second');
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(find.text('Second post'), findsOneWidget);
+    expect(find.text('First post'), findsNothing);
+
+    await tester.enterText(find.byType(TextField), 'zebra');
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(find.text('No matches'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Close search'));
+    await tester.pumpAndSettle();
+    expect(find.text('Second post'), findsOneWidget);
+    expect(find.text('First post'), findsOneWidget);
+  });
+
   testWidgets('opening an article shows its body and marks it read', (
     tester,
   ) async {

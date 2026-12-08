@@ -45,6 +45,11 @@ The icon is that ball, painted in gold and purple brush strokes.
   On tablets the feed list sits beside the articles: tap a feed to see only
   its articles, and combine it with the tag chips. Under a tag, the list
   shows every feed with articles that have it, counting only those.
+- **Search**: the magnifier in the inbox title searches by keyword. An
+  article matches when its title, author, text or feed name holds every
+  word you type (case ignored); put a "quoted phrase" in quotes to keep it
+  whole. It combines with the tag chips, the feed and All / Unread /
+  Starred, and Back closes it.
 - **Stars**: tap the star on a card or in the reader to keep an article for
   later; **Starred** lists them. Reading an article doesn't unstar it.
 - **Gestures**: in the inbox, swipe right to toggle read, swipe left to
