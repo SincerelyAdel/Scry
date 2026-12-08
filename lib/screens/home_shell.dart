@@ -6,6 +6,7 @@ import '../models/feed.dart';
 import '../state/articles_provider.dart';
 import '../state/feeds_provider.dart';
 import '../state/settings_provider.dart';
+import '../state/sync_provider.dart';
 import 'feeds_screen.dart';
 import 'inbox_screen.dart';
 import 'novels/library_screen.dart';
@@ -34,8 +35,14 @@ class _HomeShellState extends State<HomeShell> {
         // Android can bring the system bars back while we're in the background.
         SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
         if (!mounted) return;
-        context.read<FeedsProvider>().load();
+        context.read<FeedsProvider>().refreshIfStale(
+          const Duration(minutes: 30),
+        );
         context.read<ArticlesProvider>().reload();
+        context.read<SyncProvider>().resumed();
+      },
+      onPause: () {
+        if (mounted) context.read<SyncProvider>().paused();
       },
     );
   }

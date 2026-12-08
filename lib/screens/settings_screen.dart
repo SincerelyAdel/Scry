@@ -6,6 +6,8 @@ import '../services/background_sync.dart';
 import '../services/chapter_alerts.dart';
 import '../state/settings_provider.dart';
 import '../theme.dart';
+import '../utils/format.dart';
+import '../widgets/syncthing_card.dart';
 import '../widgets/ui.dart';
 
 class SettingsScreen extends StatelessWidget {
@@ -159,9 +161,14 @@ class SettingsScreen extends StatelessWidget {
                             'inbox.',
                   style: TextStyle(color: c.muted, fontSize: 13, height: 1.4),
                 ),
+                if (BackgroundSync.supported &&
+                    settings.syncInterval != SyncInterval.off)
+                  const _BackgroundRefreshStatus(),
               ],
             ),
           ),
+          const SectionLabel('SYNCTHING'),
+          const SyncthingCard(),
           const SectionLabel('NOVELS'),
           AppCard(
             child: SwitchListTile(
@@ -186,6 +193,86 @@ class SettingsScreen extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// When the background refresh last ran, and a way to stop Android from
+/// putting it off.
+class _BackgroundRefreshStatus extends StatefulWidget {
+  const _BackgroundRefreshStatus();
+
+  @override
+  State<_BackgroundRefreshStatus> createState() =>
+      _BackgroundRefreshStatusState();
+}
+
+class _BackgroundRefreshStatusState extends State<_BackgroundRefreshStatus>
+    with WidgetsBindingObserver {
+  (DateTime, String)? _lastRun;
+  bool _unrestricted = true;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _load();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  // Back from Android's battery settings.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _load();
+  }
+
+  Future<void> _load() async {
+    final lastRun = await BackgroundSync.lastRun();
+    final unrestricted = await BackgroundSync.unrestricted();
+    if (!mounted) return;
+    setState(() {
+      _lastRun = lastRun;
+      _unrestricted = unrestricted;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.palette;
+    final muted = TextStyle(color: c.muted, fontSize: 13, height: 1.4);
+    final lastRun = _lastRun;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 8),
+        Text(
+          lastRun == null
+              ? 'Has not run in the background yet.'
+              : 'Last ran ${relativeDate(lastRun.$1)}: ${lastRun.$2}.',
+          style: muted,
+        ),
+        if (!_unrestricted)
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Battery optimization lets Android put this off for hours '
+                  'when Scry is not opened often.',
+                  style: muted.copyWith(color: c.danger),
+                ),
+              ),
+              TextButton(
+                onPressed: BackgroundSync.requestUnrestricted,
+                child: const Text('Allow'),
+              ),
+            ],
+          ),
+      ],
     );
   }
 }

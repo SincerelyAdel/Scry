@@ -15,6 +15,7 @@ import 'state/articles_provider.dart';
 import 'state/feeds_provider.dart';
 import 'state/novels_provider.dart';
 import 'state/settings_provider.dart';
+import 'state/sync_provider.dart';
 import 'theme.dart';
 import 'widgets/app_header.dart';
 import 'widgets/gold_glow_border.dart';
@@ -26,6 +27,7 @@ class ScryApp extends StatefulWidget {
     required this.repository,
     required this.settings,
     required this.novels,
+    required this.sync,
     this.refreshOnLaunch = true,
     this.openNovelId,
     this.openNovelPage = false,
@@ -34,6 +36,9 @@ class ScryApp extends StatefulWidget {
   final FeedRepository repository;
   final NovelRepository novels;
   final SettingsProvider settings;
+
+  /// Syncthing sync between devices.
+  final SyncProvider sync;
 
   /// Fetch all feeds when the app starts. Off in widget tests.
   final bool refreshOnLaunch;
@@ -81,6 +86,22 @@ class _ScryAppState extends State<ScryApp> {
       }
     };
     _articles.onCountsChanged = _feeds.load;
+
+    widget.sync.importBook = _novels.importBook;
+    // Another device's changes came in through Syncthing.
+    widget.sync.onChanged = (newFeedIds) async {
+      await _feeds.load();
+      _feeds.onLibraryChanged?.call();
+      await _novels.load();
+      for (final id in newFeedIds) {
+        final feed = _feeds.feeds.where((f) => f.id == id).firstOrNull;
+        if (feed != null) await _feeds.refreshFeed(feed);
+      }
+    };
+    if (widget.sync.enabled) {
+      widget.sync.start();
+      widget.sync.checkAccess().then((_) => widget.sync.syncNow());
+    }
 
     widget.settings.addListener(_onSettingsChanged);
 
@@ -142,6 +163,8 @@ class _ScryAppState extends State<ScryApp> {
   @override
   void dispose() {
     widget.settings.removeListener(_onSettingsChanged);
+    widget.sync.onChanged = null;
+    widget.sync.stop();
     if (ChapterAlerts.onOpen == _openNovel) ChapterAlerts.onOpen = null;
     if (ChapterAlerts.onOpenPage == _openNovelPage) {
       ChapterAlerts.onOpenPage = null;
@@ -163,6 +186,7 @@ class _ScryAppState extends State<ScryApp> {
         ChangeNotifierProvider.value(value: _articles),
         ChangeNotifierProvider.value(value: _images),
         ChangeNotifierProvider.value(value: _novels),
+        ChangeNotifierProvider.value(value: widget.sync),
       ],
       child: Consumer<SettingsProvider>(
         builder: (context, settings, _) => MaterialApp(
