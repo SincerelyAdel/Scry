@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import '../models/novel.dart';
 import '../models/passage.dart';
@@ -135,9 +136,35 @@ class NovelRepository {
   Future<ChapterPage> chapterPage(int bookId, int page, {int? novelId}) async {
     final doc = await _fetcher.fetchText(Ranobes.chapterListUrl(bookId, page));
     final parsed = Ranobes.parseChapterList(doc.body);
-    if (parsed == null) throw FetchException("Couldn't read the chapter list");
+    if (parsed == null) {
+      await _keepUnreadable(doc);
+      throw FetchException(
+        "Couldn't read the chapter list (${doc.body.length} bytes"
+        '${doc.url == Ranobes.chapterListUrl(bookId, page) ? '' : ' from ${doc.url}'})',
+      );
+    }
     if (novelId != null) await _db.saveIndex(novelId, parsed.chapters);
     return parsed;
+  }
+
+  /// Leaves a page that couldn't be read where it can be looked at: in
+  /// logcat, and whole in the app's external files folder.
+  static Future<void> _keepUnreadable(FetchedDocument doc) async {
+    final body = doc.body;
+    // ignore: avoid_print
+    print('Scry: unreadable page ${doc.url} (${body.length} bytes)');
+    for (var i = 0; i < body.length && i < 4000; i += 800) {
+      final end = i + 800 < body.length ? i + 800 : body.length;
+      // ignore: avoid_print
+      print('Scry: | ${body.substring(i, end).replaceAll('\n', ' ')}');
+    }
+    try {
+      final dir = await getExternalStorageDirectory();
+      if (dir == null) return;
+      await File(p.join(dir.path, 'unreadable-page.html')).writeAsString(body);
+    } catch (_) {
+      // Not on Android, or no storage: logcat has the start of it.
+    }
   }
 
   /// The chapters recorded so far (from browsing the list or importing),
