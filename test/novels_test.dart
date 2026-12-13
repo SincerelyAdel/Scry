@@ -7,6 +7,7 @@ import 'package:scry/models/novel.dart';
 import 'package:scry/models/passage.dart';
 import 'package:scry/state/novels_provider.dart';
 import 'package:scry/services/ranobes.dart';
+import 'package:scry/services/ranobes_session.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'support/fakes.dart';
@@ -81,6 +82,28 @@ void main() {
       expect([for (final c in page.chapters) c.number], [3, 2, 1]);
       expect(page.chapters.first.title, 'Chapter 3: Dead Ends');
       expect(page.chapters.first.date, DateTime(2026, 10, 22, 10));
+    });
+
+    test('chapter list is read when more script follows its data', () {
+      final page = chapterListPage(count: 3).replaceFirst(
+        '"search":""}</script>',
+        '"search":"a } b \\" {"};\nvar dle_root = "/"; if (x) { y(); }</script>',
+      );
+      final parsed = Ranobes.parseChapterList(page)!;
+      expect(parsed.chapterCount, 3);
+      expect(parsed.chapters, hasLength(3));
+    });
+
+    test('a tablet browser is made to look like a phone one', () {
+      const tablet =
+          'Mozilla/5.0 (Linux; Android 16; SM-X820; wv) AppleWebKit/537.36 '
+          '(KHTML, like Gecko) Version/4.0 Chrome/158.0 Safari/537.36';
+      expect(
+        RanobesSession.asMobile(tablet),
+        endsWith('Chrome/158.0 Mobile Safari/537.36'),
+      );
+      const phone = 'Mozilla/5.0 Chrome/131.0 Mobile Safari/537.36';
+      expect(RanobesSession.asMobile(phone), phone);
     });
 
     test('chapter text comes without the ads, in whole paragraphs', () {

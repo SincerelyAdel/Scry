@@ -53,7 +53,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
           content: Text(
             failed == 1
                 ? "Couldn't check one novel for new chapters"
-                : "Couldn't check $failed novels for new chapters",
+                      '${novels.checkError == null ? '' : ' (${novels.checkError})'}'
+                : "Couldn't check $failed novels for new chapters"
+                      '${novels.checkError == null ? '' : ' (${novels.checkError})'}',
           ),
         ),
       );

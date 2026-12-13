@@ -193,8 +193,23 @@ class _HumanCheckScreenState extends State<HumanCheckScreen> {
           },
           onPageFinished: _onLoaded,
         ),
-      )
-      ..loadRequest(Uri.parse(widget.url));
+      );
+    _open();
+  }
+
+  /// Loads the check as a phone browser. A tablet's browser says it's a
+  /// desktop one, and the site then serves a different layout; the pass
+  /// is tied to the browser identity, which the app's own requests reuse.
+  Future<void> _open() async {
+    try {
+      final agent = await _web.getUserAgent();
+      if (agent != null && agent.isNotEmpty) {
+        await _web.setUserAgent(RanobesSession.asMobile(agent));
+      }
+    } on Exception {
+      // Keeps the browser's own identity.
+    }
+    await _web.loadRequest(Uri.parse(widget.url));
   }
 
   @override

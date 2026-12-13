@@ -113,13 +113,11 @@ abstract final class Ranobes {
 
   /// The chapter list page's data, which the site embeds as JSON.
   static ChapterPage? parseChapterList(String html) {
-    final match = RegExp(
-      r'window\.__DATA__\s*=\s*(\{[\s\S]*?\})\s*;?\s*</script>',
-    ).firstMatch(html);
-    if (match == null) return null;
+    final json = _assignedObject(html, 'window.__DATA__');
+    if (json == null) return null;
     final Object? data;
     try {
-      data = jsonDecode(match.group(1)!);
+      data = jsonDecode(json);
     } on FormatException {
       return null;
     }
@@ -155,6 +153,35 @@ abstract final class Ranobes {
       perPage: limit,
       chapterCount: countAll,
     );
+  }
+
+  /// The JSON object assigned to [name] in a script, read up to its
+  /// matching closing brace. More script can follow it (the desktop
+  /// layout, served to tablets, does), so it isn't assumed to end the
+  /// tag.
+  static String? _assignedObject(String html, String name) {
+    final at = RegExp('${RegExp.escape(name)}\\s*=\\s*\\{').firstMatch(html);
+    if (at == null) return null;
+    final start = at.end - 1;
+    var depth = 0;
+    var inString = false;
+    for (var i = start; i < html.length; i++) {
+      final ch = html.codeUnitAt(i);
+      if (inString) {
+        if (ch == 0x5C) {
+          i++; // Skips the escaped character.
+        } else if (ch == 0x22) {
+          inString = false;
+        }
+      } else if (ch == 0x22) {
+        inString = true;
+      } else if (ch == 0x7B) {
+        depth++;
+      } else if (ch == 0x7D && --depth == 0) {
+        return html.substring(start, i + 1);
+      }
+    }
+    return null;
   }
 
   // --------------------------------------------------------------- chapter

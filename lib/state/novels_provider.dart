@@ -59,6 +59,10 @@ class NovelsProvider extends ChangeNotifier {
   /// for new chapters; the library offers to pass it.
   HumanCheckRequired? get humanCheck => _humanCheck;
 
+  /// Why the last check failed for its first failing novel, if it did.
+  String? get checkError => _checkError;
+  String? _checkError;
+
   /// Called once the check is passed in the in-app browser.
   void humanCheckPassed() {
     _humanCheck = null;
@@ -168,6 +172,7 @@ class NovelsProvider extends ChangeNotifier {
     notifyListeners();
     var failed = 0;
     _humanCheck = null;
+    _checkError = null;
     // One at a time: the site rate-limits, and a burst is what brings up
     // its human check.
     final queue = [
@@ -185,8 +190,12 @@ class NovelsProvider extends ChangeNotifier {
         _humanCheck = e;
         failed += queue.length - i;
         break;
-      } on Exception {
+      } on Exception catch (e) {
         failed++;
+        _checkError ??= '$e';
+        // Release builds keep print(); it's the only trace in logcat.
+        // ignore: avoid_print
+        print('Scry: checking ${novel.title} failed: $e');
       }
     }
     // Reordered once at the end, so cards don't jump around mid-check.
