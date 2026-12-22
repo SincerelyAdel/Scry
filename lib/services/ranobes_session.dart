@@ -30,16 +30,6 @@ abstract final class RanobesSession {
   static String get userAgent => _userAgent ?? fallbackUserAgent;
   static String? get cookies => _cookies;
 
-  /// [agent] as a phone browser's: tablets leave out "Mobile", which gets
-  /// them the site's desktop layout.
-  static String asMobile(String agent) {
-    if (!agent.contains('Android') || agent.contains('Mobile')) return agent;
-    final at = agent.lastIndexOf(' Safari/');
-    return at < 0
-        ? '$agent Mobile'
-        : '${agent.substring(0, at)} Mobile${agent.substring(at)}';
-  }
-
   /// True for any ranobes.net address, covers included.
   static bool appliesTo(String url) {
     final host = Uri.tryParse(url)?.host ?? '';
@@ -70,10 +60,7 @@ abstract final class RanobesSession {
     // Background work may reuse an isolate from before the check was
     // passed in the app; read what's stored now.
     await prefs.reload();
-    // Saved by an older version from a tablet's desktop-style browser,
-    // whose layout the chapter list can't be read from.
-    final agent = prefs.getString(_kUserAgent);
-    _userAgent = agent == null ? null : asMobile(agent);
+    _userAgent = prefs.getString(_kUserAgent);
     _cookies = prefs.getString(_kCookies);
   }
 

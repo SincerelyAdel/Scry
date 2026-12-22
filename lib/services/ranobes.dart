@@ -113,7 +113,15 @@ abstract final class Ranobes {
 
   /// The chapter list page's data, which the site embeds as JSON.
   static ChapterPage? parseChapterList(String html) {
-    final json = _assignedObject(html, 'window.__DATA__');
+    // Since December 2026 the data sits in a JSON script tag, which
+    // window.__DATA__ is parsed from; before, it was assigned inline.
+    final json =
+        html_parser
+            .parse(html)
+            .querySelector('script#chapters-data')
+            ?.text
+            .trim() ??
+        _assignedObject(html, 'window.__DATA__');
     if (json == null) return null;
     final Object? data;
     try {
@@ -156,9 +164,7 @@ abstract final class Ranobes {
   }
 
   /// The JSON object assigned to [name] in a script, read up to its
-  /// matching closing brace. More script can follow it (the desktop
-  /// layout, served to tablets, does), so it isn't assumed to end the
-  /// tag.
+  /// matching closing brace, so more script can follow it in the tag.
   static String? _assignedObject(String html, String name) {
     final at = RegExp('${RegExp.escape(name)}\\s*=\\s*\\{').firstMatch(html);
     if (at == null) return null;

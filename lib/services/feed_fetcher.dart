@@ -243,7 +243,8 @@ class DioFeedFetcher implements FeedFetcher {
   /// Markers of ranobes.net's own pages (see HumanCheckScreen).
   static final _realPage = RegExp(
     r'id="arrticle"|class="[^"]*\br-fullstory-spec\b|'
-    r'<article[^>]*class="[^"]*\bshortstory\b|window\.__DATA__',
+    r'<article[^>]*class="[^"]*\bshortstory\b|window\.__DATA__|'
+    r'id="chapters-data"',
   );
 
   /// The engine's captcha settings, on every page of the site.
